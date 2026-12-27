@@ -1,9 +1,9 @@
 # Quota history
 
-The quota-history recorder polls supported accounts' usage on a schedule and stores
-the readings on the hub. With it enabled, the web panel's Overview page charts remaining quota
-over time and projects when the pool runs out, and soonest-reset-first routing sees spent
-renewing caps before it sends a request.
+The recorder polls supported accounts and stores their usage on the hub. **Overview** uses
+these readings to chart remaining quota and forecast when a pool could run dry.
+[Soonest-reset-first routing](routing.md#soonest-reset-first) can use the recorded limits
+to skip spent accounts. Changing a forecast never changes how the hub routes requests.
 
 ## On the Overview page
 
@@ -17,7 +17,9 @@ resets. Pick **1h**, **3h**, or **6h** to change the recent usage period. On pho
 to 24 hours when readings are sparse. **Collecting data** means there is no reliable rate yet.
 Switch **Remaining** to **Drain rate** to graph usage per hour. The solid line uses the
 selected period and excludes refills. The dashed line shows projected use under the scenario
-you choose in **Chart options**. Changing the forecast has no effect on routing or provider limits.
+you choose in **Chart options**. To inspect a chart, hover over it or press Tab until the
+chart has focus. Use the arrow keys to move between points. Home and End select the first
+and last points. Escape hides the readout.
 
 **Pools.** Every provider whose accounts report a quota window that renews gets the same pool
 card: a chart of the pooled remaining quota with its projection, the time the pool runs dry (its
@@ -42,6 +44,23 @@ resets are marked at their expiry, with **Use reset** beside the account. Above 
 calendar, **Next resets** lists the soonest daily-or-longer resets with the allowance still
 unspent on each: whatever is left when a window resets is lost. A window filter (5-hour, Weekly,
 Monthly) narrows both.
+
+### How to read a forecast
+
+The headline rate is the number of pool percentage points used per hour. For example,
+a pool with 40 points left would last four hours at a constant 10 points per hour
+if no account refilled. The dashed line also accounts for scheduled refills. The farther
+ahead it projects, the more it relies on the average over the last seven days.
+
+The projection spends quota on the account with the earliest reset first. When the panel
+has enough paired weekly and five-hour readings, it estimates how much weekly quota
+each five-hour allowance can supply. If that allowance runs out, the projection shifts
+demand to another account until the short window refills. Actual requests also depend
+on model availability, session affinity, and your [routing settings](routing.md).
+
+While **Collecting data** appears, the panel withholds the depletion estimate.
+**Future usage** set to **None** can still show scheduled refills. A sudden workload
+change or an unexpected early refill can move the estimate after the next poll.
 
 ### Early refills and revised deadlines
 
@@ -73,6 +92,11 @@ the recent rate. The longer-term average can still use measured intervals on eit
 side of the gap over the last seven days. It excludes both the gap and the change in
 usage across it. A single reading after an outage cannot establish a rate. A full
 day of unchanged readings can establish a rate of zero.
+
+The panel checks for new history every minute while the page is visible. The hub polls
+providers on its own schedule. If a history update fails, the panel keeps the previous
+readings and shows a warning in the header. Select **Refresh** to request a new poll.
+If one account keeps failing, open its row in **Pools** to check the latest error.
 
 ### Banked resets
 
@@ -126,8 +150,9 @@ quota-history:
 | `providers` | Provider IDs to poll, for example `[claude, codex, kimi, mistral]`. An omitted or empty list enables every supported provider, including registered quota plugins. | `[]` |
 | `path` | Database file. Relative paths resolve against the config file's directory. | `quota-history.db` next to the config file |
 
-The installer's config enables it. Changes apply on config reload without a restart. The database
-must not be inside the auth directory; the recorder refuses such a path.
+The installer enables the recorder for all supported providers. If you omit the
+`quota-history` section, the recorder stays off. Changes apply on config reload without a restart.
+Keep the database outside the auth directory. The recorder rejects a path inside it.
 
 ## What it reads
 
@@ -160,6 +185,7 @@ transport. Registered quota plugins use the host's per-account quota capability 
 | Kimi (`kimi`, `kimi-ai`) | `GET https://api.kimi.com/coding/v1/usages` or `https://api.kimi.ai/coding/v1/usages`, following the credential's domain | `summary`, `monthly`, `limit_<name>` or `limit_<hours>h` |
 | Meta/Muse (`meta`) | `POST https://api.meta.ai/muse-code/key` with `{}` and the account's DCA token | `window`, `weekly` |
 | Devin (`devin`) | `POST https://server.codeium.com/exa.seat_management_pb.SeatManagementService/GetUserStatus` with the panel's Connect JSON metadata | `daily`, `weekly` |
+| Qoder (`qoder`) | `GET https://api.qoder.sh/sash/api/v2/me/usage`, with `GET https://api.qoder.sh/api/v2/quota/usage` as a fallback | `monthly`, `add_on` |
 | Mistral (`mistral`) | `GET https://api.mistral.ai/v1/billing/budget` with the upstream API key | `api_monthly`, `vibe_monthly` |
 | Registered quota plugins | The existing plugin host `FetchQuota` capability selects the upstream endpoint | `group_<group>_<window>` |
 
@@ -168,6 +194,10 @@ Antigravity tries `daily-cloudcode-pa.googleapis.com`,
 partial pools across responses and stops when Gemini quota is available, following the panel.
 The account must have a project ID. Claude also reads its OAuth profile at most every six hours
 for the cached plan label.
+
+Qoder uses the personal access token in its auth file to obtain a short-lived session
+token. The plan credits renew at the reported refresh time. Add-on credits do not renew.
+The hub displays these balances in Overview and does not route requests to Qoder.
 
 Mistral API-key upstreams are recognized by the `api.mistral.ai` base URL host. The configured
 upstream name labels the history account. `GET /v1/billing/subscription` supplies `plan_name`,
@@ -183,16 +213,19 @@ window keys and the history response shape are preserved. Group and bucket names
 to lowercase with underscore separators. A missing bucket ID uses its window name, then its
 array index. Kimi limit keys use the name/title/scope when available, then the explicit period,
 then the array index. Duplicate keys gain an index suffix. These index fallbacks follow the
-provider's response order. Unknown usage percentages produce no window, and an unknown period
-is stored as `0` with an absent reset stored as `null`.
+provider's response order. An unknown period is stored as `0` and an absent reset as `null`.
+The recorder skips windows with unknown usage by default. When Codex reports a limit
+hit without a percentage, the recorder can display that window as 100% used.
+This estimate does not rank accounts.
 xAI serializes proto3 JSON, which omits `creditUsagePercent` at 0%; the recorder stores `0`
 only when the field is absent on a dated weekly or monthly period with an empty `productUsage`,
 while an explicit `null`, an invalid value or a partial product breakdown stays unknown.
 
-Soonest-reset-first routing uses the longest renewing window governing the requested model.
-Model-scoped windows take precedence over account-wide windows of equal length. Accounts whose
-governing window is spent are skipped while another eligible account exists. If all accounts
-are spent, the earliest reset wins. Claude's existing scoped weekly observations remain supported.
+Soonest-reset-first routing ranks accounts by the longest renewing window that governs
+the requested model. Model-scoped windows take precedence over account-wide windows of equal
+length. A spent shorter window can also rule out an account. See the
+[routing rules](routing.md#soonest-reset-first) for unread accounts, cooldowns, and ties.
+Claude also reports model-specific weekly limits.
 Antigravity bucket IDs identify Gemini, Claude and GPT pools, including model-specific prefixes.
 Unidentified Antigravity pools remain in history and contribute no routing rank. Plugin groups
 with recognized model pools use those scopes. Other plugin groups apply account-wide because
@@ -209,8 +242,11 @@ Gemini CLI and declarative plugin probes, are skipped. Passive response-header p
 limited to the existing supported headers.
 
 A failed poll is stored as a sample with an `error` message, so gaps in the chart have a reason.
-The management transport rejects provider replies larger than 2 MiB. Incomplete Claude
-and Codex usage documents also produce failed polls.
+The recorder's management transport rejects provider replies larger than 2 MiB.
+A truncated Claude or Codex document fails the poll. In a complete document, the recorder
+keeps usable windows and skips invalid counters. If no usable window remains, the sample
+contains an error. A damaged database row with a missing counter or mismatched account
+or timestamp is skipped on read.
 
 Mistral's API and Vibe Code allowances cover separate request types. The recorder keeps both as
 usage-only windows with account weight 1. Routing continues to use ordinary account selection
@@ -218,18 +254,26 @@ and upstream failure handling for these accounts.
 
 ## API
 
-Both endpoints need the management secret (`Authorization: Bearer <management secret>`). They are
-served under `/v8/management` and mirrored under `/v0/management`.
+Use `/v8/management` for new clients. The legacy `/v0/management` endpoints omit the
+incremental digest and account renewal state. Both versions require a management secret.
+
+The examples use Bash on the hub machine and the installer's loopback address.
+Read the secret without echoing it or including it in your shell history.
+
+```bash
+read -rs -p 'Management secret: ' management_secret
+printf '\n'
+```
 
 ### Read history
 
-```sh
-curl -s "https://<hub>.<tailnet>.ts.net:8317/v8/management/quota-history?since=<unix ms>&until=<unix ms>" \
-  -H "Authorization: Bearer <management secret>"
+```bash
+printf 'Authorization: Bearer %s\n' "$management_secret" | \
+  curl -fsS -H @- http://127.0.0.1:8317/v8/management/quota-history
 ```
 
-`since` and `until` are Unix times in milliseconds. `until` defaults to now and `since` to 14 days
-before `until`. The response:
+`since` and `until` are inclusive Unix times in milliseconds. `until` defaults to now and
+`since` to 14 days before `until`. This example shows one successful reading.
 
 ```json
 {
@@ -237,7 +281,7 @@ before `until`. The response:
   "interval_seconds": 600,
   "now": 1763164800000,
   "accounts": [
-    { "auth_index": "<id>", "provider": "claude", "label": "<label>", "plan": "max", "disabled": false }
+    { "auth_index": "<id>", "provider": "claude", "label": "<label>", "plan": "max", "weight": 5, "disabled": false }
   ],
   "samples": [
     {
@@ -269,17 +313,19 @@ can therefore be returned as follows.
 }
 ```
 
-When the recorder is off the response is `200` with `"enabled": false` and empty arrays. A bad
-`since` or `until` returns `400`.
+An enabled recorder can return an empty `samples` array before the first poll or when the
+range contains no readings. When the recorder is off, the response is `200` with
+`"enabled": false` and empty arrays. Invalid timestamps or an inverted range return `400`.
+A database read failure returns `500`.
 
-To poll without reading everything again, add `window` under `/v8/management`: keep `since` at the
-newest `t` you hold and set `window` to the start of the range you show. The response then also has
+For incremental reads under `/v8/management`, set `since` to your newest `t` and `window`
+to the start of the displayed range. The response can include a digest like this one.
 
 ```json
-"window": { "samples": 8064, "hash": 4227503994 }
+{ "window": { "samples": 2, "hash": 4227503994 } }
 ```
 
-for all stored samples from `window` to `until`. `hash` is the 32-bit FNV-1a hash of
+The digest covers sample keys from `window` to `until`. `hash` is the 32-bit FNV-1a hash of
 `<t><auth_index>` and a newline for each, in time order. Replace what you hold from `since` on with
 the returned samples and drop those before `window`. If count and hash do not match the result, or
 `window` is missing, read the whole range. It is missing when a full read would be thinned out,
@@ -290,11 +336,14 @@ and scheduled resets, favoring recent events. The stored samples stay unchanged.
 
 ### Poll now
 
-```sh
-curl -s -X POST "https://<hub>.<tailnet>.ts.net:8317/v8/management/quota-history/refresh" \
-  -H "Authorization: Bearer <management secret>"
+```bash
+printf 'Authorization: Bearer %s\n' "$management_secret" | \
+  curl -fsS -H @- -X POST http://127.0.0.1:8317/v8/management/quota-history/refresh
 ```
 
-This polls every account right away and returns `{"samples": <n>, "done": <bool>}` when the poll
-finishes, or after 60 seconds with `"done": false` while the poll continues. It returns `409` when
-the recorder is disabled. The Overview page's refresh button calls it.
+**Refresh** starts a poll of enabled accounts for the selected providers. Concurrent
+refreshes share one poll. A response such as `{"samples": 4, "done": true}` counts all
+stored samples, including failed readings. After 60 seconds the endpoint returns
+`"done": false` if the poll is still running. Read history again to see later results.
+The endpoint returns `409` when the recorder is disabled. Run `unset management_secret`
+when you finish.

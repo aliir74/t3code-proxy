@@ -51,7 +51,7 @@ Responses, Claude Messages and Gemini generateContent surfaces. Select a model r
 `/v1/models`. Tools, reasoning, images and other modalities depend on that model and its executor.
 Claude subscription requests must still come from Claude Code.
 
-**Ranked routing** means soonest-reset-first ranking from observed quota resets. All providers
+**Ranked routing** means soonest-reset-first ranking from observed quota resets. Routed providers
 can use ordinary account selection, priority, retries and affinity. See [routing](routing.md).
 **Pooled limits** refers to the web panel's recorded pool charts. The per-account quota views have
 broader coverage. T3 Code has its own [usage-provider coverage](t3code.md#what-appears-under-limits).
@@ -71,13 +71,15 @@ broader coverage. T3 Code has its own [usage-provider coverage](t3code.md#what-a
 | Vertex | `-vertex-import` or `api-keys.vertex` | Text APIs, optional native Interactions | No | No | No |
 | AI Studio browser relay | Connected AI Studio relay session | Text APIs over the browser relay | No | No | No |
 | Claude, Codex, xAI, Meta API keys | Respective `api-keys` groups | Text APIs and executor-specific routes | No subscription quota guarantee | No | Only where supported reset signals exist |
+| Qoder | Personal access token in an auth file | Quota monitoring only | Plan and add-on credits through the recorder | Yes | No |
 | Mistral | API key under `api-keys.openai-compatibility`, host `api.mistral.ai` | Text APIs | Monthly API and Vibe budgets through the recorder | Recorded monthly windows | No |
 | OpenAI-compatible upstream | `api-keys.openai-compatibility` | Text APIs, configured image models | No | No | No |
 | Plugin provider | Plugin-defined login or credentials | Plugin-defined executor or compatibility API | When the plugin supplies quota | When the plugin supplies renewing windows | When the plugin supplies renewing windows |
 
-Pooled limits and ranked routing for providers other than Claude and Codex come from the
-[quota history](quota-history.md) recorder, which polls each provider's usage endpoint. With the
-recorder off, those providers rotate by plan weight without ranking.
+The [quota history](quota-history.md) recorder supplies historical charts. When it is off,
+the panel can still show the latest live readings for providers with a quota adapter.
+Claude and Codex also report limits in response headers. Other providers need the recorder
+for reset-based ranking. Mistral and Qoder readings are for display only.
 
 Accounts on different plans do not count equally. The hub resolves each account's plan and gives
 it a capacity weight (Claude Pro 1, Max 5x 5, Max 20x 20; Codex Plus 1, the $100 Pro tier 5, the $200 Pro tier 20), used by both
