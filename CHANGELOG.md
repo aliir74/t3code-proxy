@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Overview shows early quota refills and revised reset times, including the allowance left
+  before a refill. Hourly drain and forecasts account for usage after resets and exclude
+  long gaps in polling. Codex reset labels and countdowns use the same timestamp.
+- Quota history preserves readings around resets in dense ranges and rejects oversized
+  provider replies and incomplete Claude or Codex usage documents.
+
 ## [0.2.2] - 2026-12-27
 
 ### Security

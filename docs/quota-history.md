@@ -43,6 +43,37 @@ calendar, **Next resets** lists the soonest daily-or-longer resets with the allo
 unspent on each: whatever is left when a window resets is lost. A window filter (5-hour, Weekly,
 Monthly) narrows both.
 
+### Early refills and revised deadlines
+
+The panel uses the latest reset time reported for each window. A change to a future
+deadline alone does not count as a refill. If a provider postpones the deadline just
+as it passes and the counter keeps running, the chart removes the apparent refill.
+The panel treats a delay of up to one hour or 2% of the period, whichever is longer,
+as a small correction when remaining quota rises by less than five percentage points.
+
+The panel infers an early reset when remaining quota rises by at least five percentage
+points and either reaches 90% or the new deadline places the start of a fresh period
+between polls. The calendar marks the first reading that shows the refill. The actual
+reset may have occurred earlier, between readings. The elapsed bar shows what remained
+at the last successful poll before the refill. The next deadline can stay the same,
+move, or be unknown. For example, if weekly usage drops from 83% to 3%, the elapsed
+bar shows 17% unspent and the forecast counts 3% spent in the new window.
+
+### Idle time and gaps
+
+When a polling interval straddles the start of the selected lookback, the estimate
+counts only the overlapping share of usage. A scheduled reset narrows that interval
+to the time since the reset. Across a refill, the panel averages measured usage over
+the observed time, including idle periods.
+
+An account stops contributing to the rate after an hour without a successful reading
+of that window, or three polling intervals if longer. A gap longer than six hours
+or three polling intervals, whichever is longer, starts a new run of readings for
+the recent rate. The longer-term average can still use measured intervals on either
+side of the gap over the last seven days. It excludes both the gap and the change in
+usage across it. A single reading after an outage cannot establish a rate. A full
+day of unchanged readings can establish a rate of zero.
+
 ### Banked resets
 
 Some providers give an account resets to use early. The Overview reads them when it opens and on
@@ -178,6 +209,8 @@ Gemini CLI and declarative plugin probes, are skipped. Passive response-header p
 limited to the existing supported headers.
 
 A failed poll is stored as a sample with an `error` message, so gaps in the chart have a reason.
+The management transport rejects provider replies larger than 2 MiB. Incomplete Claude
+and Codex usage documents also produce failed polls.
 
 Mistral's API and Vibe Code allowances cover separate request types. The recorder keeps both as
 usage-only windows with account weight 1. Routing continues to use ordinary account selection
@@ -251,6 +284,9 @@ for all stored samples from `window` to `until`. `hash` is the 32-bit FNV-1a has
 the returned samples and drop those before `window`. If count and hash do not match the result, or
 `window` is missing, read the whole range. It is missing when a full read would be thinned out,
 which happens above 2000 samples for one account. The Overview polls this way.
+When thinning a response, the hub keeps a regularly spaced series and the newest reading.
+It reserves up to half the per-account limit for pairs of readings around counter decreases
+and scheduled resets, favoring recent events. The stored samples stay unchanged.
 
 ### Poll now
 
