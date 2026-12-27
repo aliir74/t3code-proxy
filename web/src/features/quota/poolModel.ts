@@ -730,7 +730,10 @@ export function nextResetAfter(
 ): number | null {
   if (resetsAt === null) return null;
   if (resetsAt > t) return resetsAt;
-  if (!periodHours || periodHours <= 0) return null;
+  // A malformed sub-minute period can make the simulation run millions of
+  // segments. Keep the reported instant but do not extrapolate it.
+  if (!periodHours || !Number.isFinite(periodHours) || periodHours * HOUR_MS < MINUTE_MS)
+    return null;
   if (isCalendarMonth(periodHours)) {
     // A monthly window turns over on the calendar month, not every 720 hours.
     let next = resetsAt;
@@ -1363,7 +1366,22 @@ export function buildPoolView(history: QuotaHistory, options: PoolViewOptions): 
   const firstSampleAt = Math.min(...tracks.map((track) => track.points[0].t));
   const recordedFrom = Math.max(spanStart, firstSampleAt);
   const recordedTo = Math.min(now, spanEnd);
-  const grid = sampleGrid(recordedFrom, recordedTo, history.intervalSeconds * 1000);
+  const times = new Set(sampleGrid(recordedFrom, recordedTo, history.intervalSeconds * 1000));
+  // Manual refreshes can bracket several resets within a single grid step.
+  // Preserve each boundary and the last reading before it, even off-grid.
+  for (const { points } of tracks) {
+    for (let i = 0; i < points.length; i++) {
+      const point = points[i];
+      const next = points[i + 1];
+      const reset = next ? resetBetween(point, next) : point.resetsAt;
+      if (reset === null || reset <= point.t || reset < recordedFrom || reset > recordedTo)
+        continue;
+      if (point.t >= recordedFrom) times.add(point.t);
+      times.add(reset);
+      if (next && next.t <= recordedTo) times.add(next.t);
+    }
+  }
+  const grid = [...times].sort((a, b) => a - b);
   const recorded = grid.map((t) => ({ t, value: pooledAt(tracks, t) }));
   const jumpMin = jumpThreshold(tracks);
   const jumps = detectJumps(recorded, jumpMin);
@@ -1467,6 +1485,8 @@ export function dayStarts(start: number, end: number): number[] {
   while (d.getTime() <= end) {
     if (d.getTime() >= start) out.push(d.getTime());
     d.setDate(d.getDate() + 1);
+    // A midnight skipped by DST can put the current tick at 01:00.
+    d.setHours(0, 0, 0, 0);
   }
   return out;
 }

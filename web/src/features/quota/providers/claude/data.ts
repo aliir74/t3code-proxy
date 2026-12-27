@@ -23,6 +23,7 @@ import {
   CLAUDE_USAGE_WINDOW_KEYS,
   claudePeriodHours,
   normalizeNumberValue,
+  normalizeUsedPercent,
   normalizeStringValue,
   parseClaudeUsagePayload,
   formatQuotaResetTime,
@@ -57,7 +58,7 @@ const findFableUsageLimit = (payload: ClaudeUsagePayload) => {
       .trim()
       .toLowerCase();
     const isFable = modelName === 'fable' || modelName === 'fable 5';
-    return kind === 'weekly_scoped' && isFable && normalizeNumberValue(limit?.percent) !== null;
+    return kind === 'weekly_scoped' && isFable && normalizeUsedPercent(limit?.percent) !== null;
   });
 
   return candidates.find((limit) => limit.is_active === true) ?? candidates[0] ?? null;
@@ -86,14 +87,14 @@ export const buildClaudeQuotaWindows = (
         id: 'cloud-session-credits',
         label: t('claude_quota.cloud_session_credits'),
         labelKey: 'claude_quota.cloud_session_credits',
-        usedPercent: normalizeNumberValue(typedWindow.utilization),
+        usedPercent: normalizeUsedPercent(typedWindow.utilization),
         resetLabel: formatQuotaResetTime(typedWindow.resets_at ?? undefined),
         resetAtMs: resolveResetMs([typedWindow.resets_at]),
         periodHours: null,
       });
       continue;
     }
-    const usedPercent = normalizeNumberValue(typedWindow.utilization);
+    const usedPercent = normalizeUsedPercent(typedWindow.utilization);
     const resetLabel = formatQuotaResetTime(typedWindow.resets_at ?? undefined);
     windows.push({
       id,
@@ -109,7 +110,7 @@ export const buildClaudeQuotaWindows = (
   }
 
   if (fableLimit) {
-    const usedPercent = normalizeNumberValue(fableLimit.percent);
+    const usedPercent = normalizeUsedPercent(fableLimit.percent);
     if (usedPercent !== null) {
       windows.push({
         id: 'seven-day-fable',

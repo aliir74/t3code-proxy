@@ -9,6 +9,7 @@
 import type { ApiError } from '@/types';
 import { isRecord } from '@/utils/helpers';
 import { splitMistralBudgets } from '@/utils/quota/mistralBudgets';
+import { normalizeUsedPercent } from '@/utils/quota/parsers';
 import { resolveResetMs } from '@/utils/quota/resetInstants';
 import { apiClient } from './client';
 
@@ -73,17 +74,6 @@ const finiteNumber = (value: unknown): number | null => {
   return null;
 };
 
-/** Accepts epoch ms, epoch seconds, or an ISO string. */
-const epochMs = (value: unknown): number | null => {
-  const numeric = finiteNumber(value);
-  if (numeric !== null) return numeric < 1e12 ? numeric * 1000 : numeric;
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-};
-
 const text = (value: unknown): string =>
   typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '';
 
@@ -115,10 +105,12 @@ const normalizeBudget = (value: Record<string, unknown>): QuotaBudget | null => 
 const normalizeWindow = (value: unknown): QuotaHistoryWindow | null => {
   if (!isRecord(value)) return null;
   const budget = normalizeBudget(value);
+  const period = finiteNumber(value.period_hours ?? value.periodHours);
   return {
-    usedPercent: finiteNumber(value.used_percent ?? value.usedPercent),
+    usedPercent: normalizeUsedPercent(value.used_percent ?? value.usedPercent),
     resetsAt: resolveResetMs([value.resets_at, value.resetsAt]),
-    periodHours: finiteNumber(value.period_hours ?? value.periodHours),
+    periodHours:
+      period !== null && period >= 0 && Number.isFinite(period * 3_600_000) ? period : null,
     ...(typeof value.label === 'string' && value.label.trim() ? { label: value.label.trim() } : {}),
     ...(budget ? { budget } : {}),
   };
@@ -126,13 +118,14 @@ const normalizeWindow = (value: unknown): QuotaHistoryWindow | null => {
 
 export const normalizeQuotaHistory = (payload: unknown, receivedAt = Date.now()): QuotaHistory => {
   const root = isRecord(payload) ? payload : {};
+  const seen = new Set<string>();
   const accounts: QuotaHistoryAccount[] = (Array.isArray(root.accounts) ? root.accounts : [])
     .filter(isRecord)
     .map((account) => {
       const weight = finiteNumber(account.weight);
       return {
-        authIndex: text(account.auth_index ?? account.authIndex),
-        provider: text(account.provider).toLowerCase(),
+        authIndex: text(account.auth_index ?? account.authIndex).trim(),
+        provider: text(account.provider).trim().toLowerCase(),
         label: text(account.label),
         plan: text(account.plan) || null,
         disabled: account.disabled === true,
@@ -142,19 +135,24 @@ export const normalizeQuotaHistory = (payload: unknown, receivedAt = Date.now())
         weight: weight !== null && weight > 0 ? weight : null,
       };
     })
-    .filter((account) => account.authIndex !== '');
+    .filter(({ authIndex, provider }) => {
+      if (!authIndex || !provider || seen.has(authIndex) || provider in Object.prototype)
+        return false;
+      seen.add(authIndex);
+      return true;
+    });
 
   const samples: QuotaHistorySample[] = [];
   (Array.isArray(root.samples) ? root.samples : []).forEach((sample) => {
     if (!isRecord(sample)) return;
-    const t = epochMs(sample.t);
-    const authIndex = text(sample.auth_index ?? sample.authIndex);
+    const t = resolveResetMs([sample.t]);
+    const authIndex = text(sample.auth_index ?? sample.authIndex).trim();
     if (t === null || !authIndex) return;
     const windows: Record<string, QuotaHistoryWindow> = {};
     if (isRecord(sample.windows)) {
       Object.entries(sample.windows).forEach(([key, value]) => {
         const window = normalizeWindow(value);
-        if (window) windows[key] = window;
+        if (window && key.trim() && !(key in Object.prototype)) windows[key] = window;
       });
     }
     samples.push({ t, authIndex, windows, error: text(sample.error) });
@@ -165,7 +163,7 @@ export const normalizeQuotaHistory = (payload: unknown, receivedAt = Date.now())
   return {
     enabled: root.enabled === true,
     intervalSeconds: interval !== null && interval > 0 ? interval : 600,
-    now: epochMs(root.now) ?? receivedAt,
+    now: resolveResetMs([root.now]) ?? receivedAt,
     accounts,
     samples,
   };
@@ -188,7 +186,16 @@ export const EMPTY_QUOTA_HISTORY = (now = Date.now()): QuotaHistory => ({
 
 const request = async (params: Record<string, number>): Promise<unknown> => {
   try {
-    return await apiClient.get<unknown>(PATH, { params });
+    const payload = await apiClient.get<unknown>(PATH, { params });
+    // A broken response must not replace the last good history with a disabled recorder.
+    if (
+      !isRecord(payload) ||
+      typeof payload.enabled !== 'boolean' ||
+      (payload.enabled && (!Array.isArray(payload.accounts) || !Array.isArray(payload.samples)))
+    ) {
+      throw new Error('Invalid quota history response');
+    }
+    return payload;
   } catch (error) {
     if (isNotFound(error)) return null;
     throw error;

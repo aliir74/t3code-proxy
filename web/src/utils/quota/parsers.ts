@@ -34,6 +34,12 @@ export function normalizeNumberValue(value: unknown): number | null {
   return null;
 }
 
+/** Negative counters are unknown. Budget windows may legitimately exceed 100%. */
+export function normalizeUsedPercent(value: unknown): number | null {
+  const used = normalizeNumberValue(value);
+  return used !== null && used >= 0 ? used : null;
+}
+
 export function normalizeQuotaFraction(value: unknown): number | null {
   const normalized = normalizeNumberValue(value);
   if (normalized !== null) return normalized;

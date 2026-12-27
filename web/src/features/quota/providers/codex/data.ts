@@ -21,6 +21,7 @@ import {
   CODEX_SUBSCRIPTION_URL,
   CODEX_USAGE_URL,
   normalizeNumberValue,
+  normalizeUsedPercent,
   normalizePlanType,
   normalizeStringValue,
   normalizeCodexResetCreditsPayload,
@@ -116,9 +117,10 @@ export const buildCodexQuotaWindows = (
       resolveResetMs([window.reset_at, window.resetAt]) ??
       parseOffsetSecondsToMs(window.reset_after_seconds ?? window.resetAfterSeconds, Date.now());
     const resetLabel = resetAtMs === null ? '-' : formatInstantShort(resetAtMs);
-    const usedPercentRaw = normalizeNumberValue(window.used_percent ?? window.usedPercent);
-    const isLimitReached = Boolean(limitReached) || allowed === false;
-    const usedPercent = usedPercentRaw ?? (isLimitReached && resetAtMs !== null ? 100 : null);
+    const counter = window.used_percent ?? window.usedPercent;
+    const isLimitReached = limitReached === true || allowed === false;
+    const usedPercent =
+      counter == null && isLimitReached && resetAtMs !== null ? 100 : normalizeUsedPercent(counter);
     const periodHours = periodHoursFromSeconds(
       window.limit_window_seconds ?? window.limitWindowSeconds
     );
@@ -179,13 +181,18 @@ export const buildCodexQuotaWindows = (
     }
 
     // For legacy payloads without window duration, fallback to primary/secondary ordering.
+    const legacy = (window: CodexUsageWindow | null) =>
+      window &&
+      typeof window === 'object' &&
+      !Array.isArray(window) &&
+      window.limit_window_seconds == null &&
+      window.limitWindowSeconds == null;
     if (allowOrderFallback) {
       if (!fiveHourWindow) {
-        fiveHourWindow = primaryWindow && primaryWindow !== weeklyWindow ? primaryWindow : null;
+        fiveHourWindow = legacy(primaryWindow) ? primaryWindow : null;
       }
       if (!weeklyWindow) {
-        weeklyWindow =
-          secondaryWindow && secondaryWindow !== fiveHourWindow ? secondaryWindow : null;
+        weeklyWindow = legacy(secondaryWindow) ? secondaryWindow : null;
       }
     }
 

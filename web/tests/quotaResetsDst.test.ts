@@ -24,6 +24,7 @@ for (const { zone, date, hours, startHour = 0 } of cases) {
           import { renderToStaticMarkup } from 'react-dom/server';
           import './src/i18n/index';
           import { ResetsView } from './src/features/quota/components/ResetsView';
+          import { dayStarts } from './src/features/quota/poolModel';
           import { calendarSpan, calendarDays, projectResetLane } from './src/features/quota/resetCalendarModel';
           import { normalizeQuotaHistory } from './src/services/api/quotaHistory';
           const HOUR = 3600000;
@@ -56,6 +57,8 @@ for (const { zone, date, hours, startHour = 0 } of cases) {
           const bars = projectResetLane(lane, span.startMs, span.endMs, now);
           console.log(JSON.stringify({
             markup, days: span.days,
+            chartDays: dayStarts(span.startMs, span.endMs - 1),
+            calendarDays: days.map(day => day.at),
             hours: days.map((day) => day.durationMs / HOUR),
             localHours: days.map((day) => new Date(day.at).getHours()),
             dates: days.map((day) => new Date(day.at).getDate()),
@@ -78,6 +81,7 @@ for (const { zone, date, hours, startHour = 0 } of cases) {
     const output = JSON.parse(result.stdout.toString());
 
     expect(output.days).toBe(14);
+    expect(output.chartDays).toEqual(output.calendarDays);
     expect(output.hours).toHaveLength(14);
     expect(output.hours[0]).toBe(hours);
     expect(output.localHours).toEqual([startHour, ...Array(13).fill(0)]);
