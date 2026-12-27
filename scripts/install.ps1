@@ -243,11 +243,10 @@ else { Write-Host "Installed $file to $Dir (open a new terminal to pick up PATH)
 Write-Host @"
 
 Next steps:
-  1. Your client API key and management panel secret are in:
-       $config
-  2. Sign in your subscriptions on this machine (not from a datacenter IP):
-       $Name -config "$config" -claude-login -no-browser
-       $Name -config "$config" -codex-device-login
+  1. Save the access key in $config. If the management secret
+     is already hashed, follow the reset instructions in the setup guide.
+  2. Configure a provider API key or another permitted credential:
+       https://github.com/rune-gh/t3code-proxy/blob/main/docs/setup.md
   3. Publish the hub to your tailnet:
        tailscale serve --bg --https=8317 http://127.0.0.1:8317
   4. Check the setup:

@@ -65,7 +65,8 @@ for target in $targets; do
   # shellcheck disable=SC2086 # GOFLAGS_REPRO is a list of flags.
   GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
     go build $GOFLAGS_REPRO -ldflags="$LDFLAGS" -o "$dir/$bin" ./cmd/server
-  cp LICENSE README.md config.example.yaml config.hub.example.yaml "$dir/"
+  cp LICENSE NOTICE README.md config.example.yaml config.hub.example.yaml "$dir/"
+  cp web/LICENSE "$dir/LICENSE-web"
   cp -R deploy "$dir/deploy"
 
   rm -f "dist/$name.tar.gz" "dist/$name.zip"

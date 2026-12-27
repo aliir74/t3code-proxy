@@ -115,9 +115,9 @@ See [quota history](quota-history.md).
 observability:
   logs:
     logging-to-file: true
-    request-log: true
-    logs-max-total-size-mb: 0
-    error-logs-max-files: 0
+    request-log: false
+    logs-max-total-size-mb: 100
+    error-logs-max-files: 10
     debug: false
   usage:
     usage-statistics-enabled: true
@@ -132,16 +132,13 @@ observability:
 - `debug`: verbose logging. Turn it off again after you have the logs you need.
 - `usage-statistics-enabled`: aggregate request and token statistics in memory for the panel.
 
-The hub template enables request and application logging with automatic deletion disabled.
-Existing installations keep their configuration; apply the settings above to enable this policy.
-Keep `server.commercial-mode` disabled so request logging middleware runs, and leave the Home
-control-plane integration disabled when local retention is required: Home mode forwards request
-logs to that separate service instead of saving local copies.
+The hub template limits log storage and leaves full request logging off. Error logs can still
+contain prompts, source code, and provider responses. Restrict access to the logs directory.
+Only enable full logging while diagnosing an issue. Review files before sharing any excerpt.
 
-Completed logs can be compressed or copied to backup storage to recover space. Verify the backup
-before removing a local copy, and retain the backup indefinitely. Do not move active `main.log`,
-`response-body-*.tmp`, or request detail spool directories while requests are running. No automatic
-backup destination is configured by this template; provision storage before the disk fills.
+Upgrades preserve your existing settings. If you installed an earlier template, check for
+`request-log: true` and zero retention limits. The settings above apply to local logs.
+Home mode can forward request logs to a separate service.
 
 ## Outbound proxy
 

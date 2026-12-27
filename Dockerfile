@@ -29,7 +29,7 @@ ARG VERSION=dev
 ARG COMMIT=none
 ARG BUILD_DATE=unknown
 LABEL org.opencontainers.image.title="t3code-proxy" \
-      org.opencontainers.image.description="One always-on hub for your Claude and Codex subscriptions, exposed as an OpenAI/Claude-compatible API" \
+      org.opencontainers.image.description="Self-hosted account routing and quota tracking for T3 Code" \
       org.opencontainers.image.source="https://github.com/rune-gh/t3code-proxy" \
       org.opencontainers.image.url="https://github.com/rune-gh/t3code-proxy" \
       org.opencontainers.image.licenses="MIT" \
@@ -45,7 +45,8 @@ RUN apt-get update \
  && chown 10001:10001 /data
 
 COPY --from=builder /out/t3code-proxy /usr/local/bin/t3code-proxy
-COPY config.example.yaml config.hub.example.yaml /usr/share/t3code-proxy/
+COPY config.example.yaml config.hub.example.yaml LICENSE NOTICE /usr/share/t3code-proxy/
+COPY web/LICENSE /usr/share/t3code-proxy/LICENSE-web
 
 # Everything mutable lives in /data: config.yaml, the auth dir (the default
 # ~/.t3code-proxy resolves to /data/.t3code-proxy), logs/, and the quota
