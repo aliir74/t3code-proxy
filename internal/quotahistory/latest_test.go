@@ -95,10 +95,10 @@ func TestStoreReportsDamagedPages(t *testing.T) {
 	if n, errPrune := store.prune(samples / 2); errPrune == nil || n != 0 {
 		t.Fatalf("prune = %d, %v, want an error", n, errPrune)
 	}
-	if errScan := store.scan(0, samples, func(record) {}); errScan == nil {
+	if _, errScan := store.readHistory(0, samples, 0, 0, func(string) bool { return false }, func(record) {}); errScan == nil {
 		t.Fatal("scan reported no damage")
 	}
-	if _, errDigest := store.digest(0, samples, samples, func(string) bool { return false }); errDigest == nil {
+	if _, errDigest := store.readHistory(samples, samples, 1, samples, func(string) bool { return false }, func(record) {}); errDigest == nil {
 		t.Fatal("digest reported no damage")
 	}
 	if _, errLatest := store.latest(map[string]int64{"never": 1}, samples); errLatest == nil {

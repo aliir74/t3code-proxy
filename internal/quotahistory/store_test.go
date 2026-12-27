@@ -21,7 +21,7 @@ func openTestStore(t *testing.T) *Store {
 func collect(t *testing.T, store *Store, since, until int64) []record {
 	t.Helper()
 	var out []record
-	if errScan := store.scan(since, until, func(rec record) { out = append(out, rec) }); errScan != nil {
+	if _, errScan := store.readHistory(since, until, 0, 0, func(string) bool { return false }, func(rec record) { out = append(out, rec) }); errScan != nil {
 		t.Fatal(errScan)
 	}
 	return out
@@ -126,11 +126,11 @@ func TestStoreDigest(t *testing.T) {
 	hidden := func(index string) bool { return index == "hidden" }
 
 	// web/tests/quotaHistoryReader.test.ts has the same samples and hash.
-	got, errDigest := store.digest(first, second, 1, hidden)
+	got, errDigest := store.readHistory(first, second, first, 1, hidden, func(record) {})
 	if errDigest != nil || got == nil || *got != (Digest{Samples: 2, Hash: 4227503994}) {
 		t.Fatalf("digest = %+v, %v", got, errDigest)
 	}
-	if got, errDigest = store.digest(first, second+1, 1, hidden); errDigest != nil || got != nil {
+	if got, errDigest = store.readHistory(first, second+1, first, 1, hidden, func(record) {}); errDigest != nil || got != nil {
 		t.Fatalf("digest of samples a full read thins out = %+v, %v", got, errDigest)
 	}
 }
