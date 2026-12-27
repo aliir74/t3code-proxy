@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -94,7 +95,7 @@ func readStreamBootstrap(ctx context.Context, ch <-chan cliproxyexecutor.StreamC
 	if ch == nil {
 		return nil, true, nil
 	}
-	buffered := make([]cliproxyexecutor.StreamChunk, 0, 1)
+	sawIncomplete := false
 	for {
 		var (
 			chunk cliproxyexecutor.StreamChunk
@@ -116,25 +117,28 @@ func readStreamBootstrap(ctx context.Context, ch <-chan cliproxyexecutor.StreamC
 			chunk, ok = <-ch
 		}
 		if !ok {
-			return buffered, true, nil
+			return nil, true, nil
 		}
 		if chunk.Err != nil {
 			return nil, false, chunk.Err
 		}
-		buffered = append(buffered, chunk)
-		if len(chunk.Payload) > 0 {
-			return buffered, false, nil
+		if len(chunk.Payload) == 0 {
+			sawIncomplete = sawIncomplete || chunk.Incomplete
+			continue
 		}
+		chunk.Incomplete = chunk.Incomplete || sawIncomplete
+		return []cliproxyexecutor.StreamChunk{chunk}, false, nil
 	}
 }
 
-// recordCanceledUpstreamCooldown keeps an upstream-confirmed cooldown (an error carrying
-// RetryAfter) when the request context was canceled while the executor was returning, for
-// example because the downstream connection was closed in response to the same upstream error.
-// Errors without RetryAfter, such as plain client cancellations, are not recorded.
+// Preserve confirmed upstream retry deadlines and account-wide quota errors
+// when the downstream disconnects while the executor is returning.
 func (m *Manager) recordCanceledUpstreamCooldown(ctx context.Context, auth *Auth, provider, resultModel, routeModel string, opts cliproxyexecutor.Options, err error, ephemeral bool, executionSeq uint64) {
+	if m == nil || auth == nil || err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
 	retryAfter := retryAfterFromError(err)
-	if m == nil || auth == nil || retryAfter == nil {
+	if retryAfter == nil && !(statusCodeFromError(err) == http.StatusTooManyRequests && isCredentialScopedError(err)) {
 		return
 	}
 	action, okAction := matchRequestScopedErrorAction(auth, err, m.requestScopedErrorConfig(ctx))
@@ -218,15 +222,49 @@ func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, provider, re
 				return true
 			}
 		}
+		drainCanceled := func() {
+			// A terminal quota error can already be queued behind a handshake.
+			// Inspect the buffered tail before releasing the stream to the caller.
+			for pending := len(remaining); !failed && pending > 0; pending-- {
+				if err := (<-remaining).Err; err != nil {
+					m.recordCanceledUpstreamCooldown(ctx, auth, provider, resultModel, routeModel, opts, err, ephemeralResult, executionSeq)
+					break
+				}
+			}
+			discardStreamChunks(remaining)
+		}
 		for _, chunk := range buffered {
 			if ok := emit(chunk); !ok {
-				discardStreamChunks(remaining)
+				drainCanceled()
 				return
 			}
 		}
-		for chunk := range remaining {
+		for {
+			var (
+				chunk cliproxyexecutor.StreamChunk
+				open  bool
+			)
+			if ctx != nil {
+				// Prefer a chunk that is already available so an upstream error delivered
+				// together with cancellation can still record its RetryAfter cooldown.
+				select {
+				case chunk, open = <-remaining:
+				default:
+					select {
+					case <-ctx.Done():
+						drainCanceled()
+						return
+					case chunk, open = <-remaining:
+					}
+				}
+			} else {
+				chunk, open = <-remaining
+			}
+			if !open {
+				break
+			}
 			if ok := emit(chunk); !ok {
-				discardStreamChunks(remaining)
+				drainCanceled()
 				return
 			}
 		}
@@ -530,12 +568,12 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 		if hasUpstreamExecutionAttempt(bootstrapErr) {
 			upstreamErr = newStreamBootstrapError(bootstrapErr, streamResult.Headers)
 		}
+		if errCtx := ctx.Err(); errCtx != nil && (closed || bootstrapErr != nil) {
+			m.recordCanceledUpstreamCooldown(ctx, auth, provider, resultModel, routeModel, execOpts, bootstrapErr, ephemeralResult, executionSeq)
+			discardStreamChunks(streamResult.Chunks)
+			return nil, errCtx
+		}
 		if bootstrapErr != nil {
-			if errCtx := ctx.Err(); errCtx != nil {
-				m.recordCanceledUpstreamCooldown(ctx, auth, provider, resultModel, routeModel, execOpts, bootstrapErr, ephemeralResult, executionSeq)
-				discardStreamChunks(streamResult.Chunks)
-				return nil, errCtx
-			}
 			if allowRetry && !ephemeralResult {
 				alreadyTried := didRefreshOnUnauthorized
 				refreshed, okRefresh := m.tryRefreshAfterUnauthorized(newUpstreamAttemptContext(ctx), auth, bootstrapErr, alreadyTried, execOpts.Headers)
@@ -563,6 +601,11 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 						streamResult = retryStream
 						buffered, closed, bootstrapErr = readStreamBootstrap(ctx, streamResult.Chunks)
 						bootstrapErr = markUpstreamExecutionAttemptFromContext(ctx, bootstrapErr)
+						if errCtx := ctx.Err(); errCtx != nil && (closed || bootstrapErr != nil) {
+							m.recordCanceledUpstreamCooldown(ctx, auth, provider, resultModel, routeModel, execOpts, bootstrapErr, ephemeralResult, executionSeq)
+							discardStreamChunks(streamResult.Chunks)
+							return nil, errCtx
+						}
 						if bootstrapErr != nil {
 							warnLogUpstreamFailure(ctx, entry, provider, execModel, auth, time.Since(startRetry), bootstrapErr)
 						}
@@ -659,7 +702,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 			return nil, preferredExecutionAttemptError(currentErr, upstreamErr)
 		}
 
-		if closed && len(buffered) == 0 {
+		if closed {
 			emptyErr := markUpstreamExecutionAttemptFromContext(ctx, &Error{Code: "empty_stream", Message: "upstream stream closed before first payload", Retryable: true})
 			currentErr := newStreamBootstrapError(emptyErr, streamResult.Headers)
 			if hasUpstreamExecutionAttempt(emptyErr) {
@@ -675,14 +718,8 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 			return nil, preferredExecutionAttemptError(currentErr, upstreamErr)
 		}
 
-		remaining := streamResult.Chunks
-		if closed {
-			closedCh := make(chan cliproxyexecutor.StreamChunk)
-			close(closedCh)
-			remaining = closedCh
-		}
 		attemptAliasResult := resolveAttemptAliasResult(routing, auth, routeModel, execModel, aliasResult)
-		return m.wrapStreamResult(ctx, auth.Clone(), provider, resultModel, routeModel, streamResult.Headers, buffered, remaining, attemptAliasResult, ephemeralResult, execOpts, executionSeq), nil
+		return m.wrapStreamResult(ctx, auth.Clone(), provider, resultModel, routeModel, streamResult.Headers, buffered, streamResult.Chunks, attemptAliasResult, ephemeralResult, execOpts, executionSeq), nil
 	}
 	if lastErr == nil {
 		lastErr = &Error{Code: "auth_not_found", Message: "no upstream model available"}
