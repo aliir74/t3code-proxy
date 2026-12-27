@@ -46,19 +46,46 @@ func (h *Host) callHostModelExecuteStream(ctx context.Context, request []byte) (
 	if callbackCtx == nil {
 		callbackCtx = context.Background()
 	}
-	// Detach request cancellation while preserving callback values; callback cleanup owns the model stream lifetime.
+	if errCtx := callbackCtx.Err(); errCtx != nil {
+		return nil, errCtx
+	}
+	// Detach request cancellation after handoff while preserving callback values and propagating cancellation during bootstrap.
 	streamCtx, cancel := newStreamContext(context.WithoutCancel(callbackCtx))
 	inflightID, okBegin := h.modelStreams.begin(callerPluginID, callbackPluginID, callerInstance, callbackInstance, cancel)
 	if !okBegin {
 		return nil, fmt.Errorf("host plugin callback instance is closed")
 	}
+	stopBootstrapCancel := context.AfterFunc(callbackCtx, func() {
+		h.modelStreams.abort(inflightID)
+	})
+	defer stopBootstrapCancel()
+	if req.HostCallbackID != "" {
+		stopInflightScopeCleanup, attachedInflight := h.addCallbackCleanupHandle(req.HostCallbackID, func() {
+			h.modelStreams.abort(inflightID)
+		})
+		if !attachedInflight {
+			h.modelStreams.abort(inflightID)
+			cancel()
+			return nil, fmt.Errorf("host callback context closed while opening model stream")
+		}
+		defer stopInflightScopeCleanup()
+	}
 	stream, errMsg := executor.ExecuteModelStream(streamCtx, modelExecutionRequestFromPlugin(req.HostModelExecutionRequest, skipPluginID))
 	if errMsg != nil {
 		h.modelStreams.abort(inflightID)
+		cancel()
 		return nil, modelExecutionError(errMsg)
+	}
+	// The callback now owns the stream. If cancellation won the race with
+	// handoff, reject the stream even if the abort callback has yet to run.
+	if !stopBootstrapCancel() || callbackCtx.Err() != nil {
+		h.modelStreams.abort(inflightID)
+		cancel()
+		return nil, fmt.Errorf("host model stream closed during startup: %w", callbackCtx.Err())
 	}
 	streamID := h.modelStreams.complete(inflightID, callerPluginID, callerInstance, req.HostCallbackID, stream.Chunks, cancel)
 	if streamID == "" {
+		cancel()
 		return nil, fmt.Errorf("host model stream closed during startup")
 	}
 	if req.HostCallbackID != "" {
