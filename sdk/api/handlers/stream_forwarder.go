@@ -1,11 +1,14 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/rune-oai/t3code-proxy/internal/interfaces"
+	log "github.com/sirupsen/logrus"
 	"golang.org/x/net/context"
 )
 
@@ -36,6 +39,17 @@ func (h *BaseAPIHandler) ExecuteStreamWithPreFTKeepAlive(
 	}
 	bootstrapResult := make(chan streamBootstrapResult, 1)
 	go func() {
+		// Gin can only recover panics on the request goroutine. Always give
+		// the waiting handler a result, even if a provider panics at startup.
+		defer func() {
+			if recover() != nil {
+				log.WithField("stack", string(debug.Stack())).Error("panic starting upstream stream")
+				errs := make(chan *interfaces.ErrorMessage, 1)
+				errs <- &interfaces.ErrorMessage{StatusCode: http.StatusInternalServerError, Error: errors.New("internal server error")}
+				close(errs)
+				bootstrapResult <- streamBootstrapResult{errs: errs}
+			}
+		}()
 		data, headers, errs := h.ExecuteStreamWithAuthManager(cliCtx, handlerType, modelName, rawJSON, alt)
 		bootstrapResult <- streamBootstrapResult{data: data, headers: headers, errs: errs}
 	}()

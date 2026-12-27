@@ -1369,3 +1369,21 @@ func TestInvalidSSEDoesNotDisclosePayload(t *testing.T) {
 		t.Fatal("expected a content-free validation error")
 	}
 }
+
+func TestKeepAliveBootstrapContainsProviderPanic(t *testing.T) {
+	executor := &bootstrapStreamExecutor{stream: func(context.Context, int) (*coreexecutor.StreamResult, error) {
+		panic("fixture-private")
+	}}
+	handler, _ := registerBootstrapExecutor(t, executor)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	data, _, errs, ok := handler.ExecuteStreamWithPreFTKeepAlive(c, t.Context(), nil, "openai", "bootstrap-model",
+		[]byte(`{"model":"bootstrap-model"}`), "", make(chan time.Time), nil)
+	msg, found := PendingStreamError(errs)
+	if !ok || data != nil || !found || msg.StatusCode != http.StatusInternalServerError || msg.Error.Error() != "internal server error" {
+		t.Fatal("expected a single sanitized bootstrap failure")
+	}
+	if _, open := <-errs; open {
+		t.Error("error channel remained open")
+	}
+}
