@@ -686,6 +686,13 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallReturnsRetryableError(t *tes
 	}
 }
 
+// resultSignal is a conductor hook that reports each recorded result.
+type resultSignal chan struct{}
+
+func (resultSignal) OnAuthRegistered(context.Context, *cliproxyauth.Auth) {}
+func (resultSignal) OnAuthUpdated(context.Context, *cliproxyauth.Auth)    {}
+func (s resultSignal) OnResult(context.Context, cliproxyauth.Result)      { s <- struct{}{} }
+
 func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure(t *testing.T) {
 	malformedBody := `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"MALFORMED_FUNCTION_CALL"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":10,"thoughtsTokenCount":313,"totalTokenCount":443},"modelVersion":"gemini-4-argon"}`
 	for _, mode := range []string{"stream_end", "http_resp"} {
@@ -764,7 +771,8 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 
 			exec := NewAIStudioExecutor(&config.Config{}, "aistudio", relay)
 			auth := &cliproxyauth.Auth{ID: authID, Provider: "aistudio", Status: cliproxyauth.StatusActive}
-			manager := cliproxyauth.NewManager(nil, nil, nil)
+			recorded := make(resultSignal, 4)
+			manager := cliproxyauth.NewManager(nil, nil, recorded)
 			manager.RegisterExecutor(exec)
 			if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
 				t.Fatalf("Register() error = %v", errRegister)
@@ -800,6 +808,12 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 				}
 			}
 			assertMalformedFunctionCallFailedUsage(t, capture.records)
+			// The canceled stream closes at once, and the failure is recorded when the executor reports it.
+			select {
+			case <-recorded:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the conductor recorded no result after the client canceled on the error event")
+			}
 			updated, okAuth := manager.GetByID(auth.ID)
 			if !okAuth || updated.ModelStates["gemini-4-argon"] == nil || updated.ModelStates["gemini-4-argon"].LastError == nil {
 				t.Fatalf("expected conductor to record failure on model state after client cancel on error event, got %+v", updated)
