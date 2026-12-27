@@ -94,9 +94,9 @@ type passiveUsage struct {
 // passiveWindowUsage returns the windows that the newest passive observation of
 // the account reports for model, when that observation is newer than after.
 // Only Claude and Codex send such headers.
-func passiveWindowUsage(auth *Auth, model string, after time.Time) []passiveUsage {
+func passiveWindowUsage(auth *Auth, model string, after, now time.Time) []passiveUsage {
 	quota := latestQuota(auth, model)
-	if !quota.ObservedAt.After(after) || len(quota.Signals) == 0 {
+	if quota.ObservedAt.After(now) || !quota.ObservedAt.After(after) || len(quota.Signals) == 0 {
 		return nil
 	}
 	signals := make(map[string]string, len(quota.Signals))
@@ -105,7 +105,7 @@ func passiveWindowUsage(auth *Auth, model string, after time.Time) []passiveUsag
 	}
 	number := func(key string) (float64, bool) {
 		value, errParse := strconv.ParseFloat(signals[key], 64)
-		return value, errParse == nil && !math.IsNaN(value) && !math.IsInf(value, 0)
+		return value, errParse == nil && value >= 0 && !math.IsInf(value, 0)
 	}
 	var out []passiveUsage
 	switch strings.ToLower(strings.TrimSpace(auth.Provider)) {
@@ -179,11 +179,11 @@ func observedGoverningWindow(auth *Auth, model string, now time.Time) (scopedWee
 	if observedAt.IsZero() || observedAt.After(now) {
 		return scopedWeeklyState{}, false
 	}
-	passive := passiveWindowUsage(auth, model, observedAt)
+	passive := passiveWindowUsage(auth, model, observedAt, now)
 	var best QuotaWindow
 	var usableAt time.Time
 	for _, window := range windows {
-		if !quotaWindowMatches(window, model) || !window.ResetAt.After(now) || window.ResetAt.Sub(now) > window.Period+24*time.Hour || now.Sub(observedAt) > window.Period+24*time.Hour {
+		if !quotaWindowMatches(window, model) || !window.ResetAt.After(now) || window.ResetAt.Sub(observedAt) > window.Period+24*time.Hour {
 			continue
 		}
 		if window.UsedPercent >= 100 && !passiveShowsHeadroom(passive, window) && window.ResetAt.After(usableAt) {
@@ -231,7 +231,7 @@ func governingQuotaWindowFor(auth *Auth, model string, now time.Time) (scopedWee
 	if state.scoped && state.observedAt.After(scoped.observedAt) {
 		return state, true
 	}
-	if state.exhausted && !scoped.exhausted {
+	if state.exhausted && (!scoped.exhausted || state.reset.After(scoped.reset)) {
 		scoped.exhausted, scoped.reset = true, state.reset
 	}
 	return scoped, true

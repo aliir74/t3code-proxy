@@ -185,6 +185,8 @@ func ParseCodexUsage(body []byte, now time.Time) (map[string]Window, string, err
 	primary := firstExisting(rateLimit.Get("primary_window"), rateLimit.Get("primaryWindow"))
 	secondary := firstExisting(rateLimit.Get("secondary_window"), rateLimit.Get("secondaryWindow"))
 
+	// Duration is authoritative even when a legacy primary slot comes first.
+	primaryLegacy := !firstExisting(primary.Get("limit_window_seconds"), primary.Get("limitWindowSeconds")).Exists()
 	for i, raw := range []ojson.Result{primary, secondary} {
 		if !raw.IsObject() {
 			continue
@@ -210,7 +212,7 @@ func ParseCodexUsage(body []byte, now time.Time) (map[string]Window, string, err
 		default:
 			continue
 		}
-		if _, exists := windows[id]; exists {
+		if _, exists := windows[id]; exists && !(primaryLegacy && hasSeconds) {
 			continue
 		}
 		counter := firstExisting(raw.Get("used_percent"), raw.Get("usedPercent"))
@@ -227,9 +229,9 @@ func ParseCodexUsage(body []byte, now time.Time) (map[string]Window, string, err
 		}
 		estimated := !ok
 		reset := resetMs(firstExisting(raw.Get("reset_at"), raw.Get("resetAt")))
-		if reset == nil {
+		if reset == nil || *reset <= now.UnixMilli() {
 			after, okAfter := number(firstExisting(raw.Get("reset_after_seconds"), raw.Get("resetAfterSeconds")))
-			if okAfter && after > 0 && after < float64(math.MaxInt64)/float64(time.Second) {
+			if okAfter && after > 0 && after <= seconds+24*60*60 {
 				ms := now.Add(time.Duration(after * float64(time.Second))).UnixMilli()
 				reset = &ms
 			}

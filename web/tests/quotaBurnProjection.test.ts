@@ -326,6 +326,19 @@ describe('sustained projection and short-window ceilings', () => {
     expect(view.poolEmptyAt).toBeNull();
   });
 
+  test('a partial poll keeps the last spent short cap until its deadline', () => {
+    const history = pairedHistory(true);
+    history.samples.push({
+      t: NOW + H / 6,
+      authIndex: 'a',
+      error: '',
+      windows: { seven_day: history.samples.at(-1)!.windows.seven_day },
+    });
+    const view = buildPoolView(history, { ...viewOptions, now: NOW + H / 6, spanEnd: NOW + 2 * H });
+    expect(view.projected.filter((p) => p.t <= NOW + H).at(-1)!.value).toBeCloseTo(44);
+    expect(view.projected.at(-1)!.value).toBeLessThan(44);
+  });
+
   test('no history support for a ratio leaves the weekly demand uncapped', () => {
     const history = pairedHistory(true);
     history.samples.forEach((sample) => {

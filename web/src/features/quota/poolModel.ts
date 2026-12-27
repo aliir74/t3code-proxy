@@ -728,7 +728,7 @@ export function nextResetAfter(
   periodHours: number | null,
   t: number
 ): number | null {
-  if (resetsAt === null) return null;
+  if (resetsAt === null || !Number.isFinite(resetsAt) || resetsAt <= 0) return null;
   if (resetsAt > t) return resetsAt;
   // A malformed sub-minute period can make the simulation run millions of
   // segments. Keep the reported instant but do not extrapolate it.
@@ -1175,16 +1175,28 @@ function learnShortWindow(
   const latest = track.points[lastIndexAtOrBefore(track.points, now)];
   if (!latest || (windowPeriodHours(track.windowKey, latest.periodHours) ?? 0) < 168) return;
   const samples = accountSamples.filter((sample) => !sample.error && sample.t <= now);
-  const last = samples[samples.length - 1];
-  if (!last) return;
-  // Match the selected scope, so unrelated model allowances never cap it.
+  // A weekly-only poll cannot release a known short cap before its reset.
   const scope = parseWindowKey(track.windowKey).scope;
-  const key = Object.keys(last.windows).find(
-    (key) =>
-      windowPeriodHours(key, last.windows[key].periodHours) === 5 &&
-      (parseWindowKey(key).scope === scope || parseWindowKey(key).scope === null)
-  );
-  if (!key) return;
+  let last: QuotaHistorySample | undefined;
+  let key: string | undefined;
+  for (let i = samples.length - 1; i >= 0; i -= 1) {
+    const sample = samples[i];
+    if (sample.t < now - 5 * HOUR_MS) break;
+    key = Object.keys(sample.windows).find(
+      (key) =>
+        sample.windows[key].usedPercent !== null &&
+        windowPeriodHours(key, sample.windows[key].periodHours) === 5 &&
+        (parseWindowKey(key).scope === scope || parseWindowKey(key).scope === null)
+    );
+    if (key) {
+      last = sample;
+      break;
+    }
+  }
+  if (!key || !last) return;
+  const window = last.windows[key];
+  if (window.resetsAt === null || window.resetsAt <= last.t) return;
+  if (last !== samples.at(-1) && window.resetsAt <= now) return;
   let weekly = 0;
   let short = 0;
   let pairs = 0;
@@ -1218,7 +1230,6 @@ function learnShortWindow(
     short += ds;
     if (dw > 0 && ds > 0) pairs += 1;
   }
-  const window = last.windows[key];
   const nextReset = nextResetAfter(window.resetsAt, 5, now);
   if (pairs < 3 || weekly < 3 || short < 10 || window.usedPercent === null || nextReset === null) {
     return;

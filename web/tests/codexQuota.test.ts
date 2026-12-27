@@ -90,11 +90,32 @@ describe('Codex current usage payload', () => {
         {
           rate_limit: { primary_window: { used_percent: 32, reset_at, reset_after_seconds: 60 } },
         },
-        t
+        t,
+        ms - 120_000
       );
       expect(window.resetAtMs).toBe(ms);
       expect(window.resetLabel).toBe(formatInstantShort(ms));
     }
+  });
+
+  test('uses a plausible countdown when the absolute reset is already stale', () => {
+    const now = Date.UTC(2026, 11, 22, 16);
+    const windows = buildCodexQuotaWindows(
+      {
+        rate_limit: {
+          primary_window: { used_percent: 2 },
+          secondary_window: {
+            limit_window_seconds: 18000,
+            used_percent: 100,
+            reset_at: now - 1000,
+            reset_after_seconds: 60,
+          },
+        },
+      },
+      t,
+      now
+    );
+    expect(windows).toMatchObject([{ id: 'five-hour', usedPercent: 100, resetAtMs: now + 60000 }]);
   });
 
   test('an invalid absolute reset falls back to the countdown, rejecting overflow', () => {
