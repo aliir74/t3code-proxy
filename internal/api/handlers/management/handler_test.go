@@ -487,3 +487,61 @@ func BenchmarkAuthenticateManagementKey_Cached(b *testing.B) {
 		}
 	}
 }
+
+func TestManagementCredentialHeaders(t *testing.T) {
+	h := &Handler{envSecret: "fixture-admin", failedAttempts: make(map[string]*attemptInfo)}
+	h.SetLocalPassword("fixture-local")
+	router := gin.New()
+	router.Use(h.Middleware())
+	router.GET("/", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	for _, test := range []struct {
+		name    string
+		headers http.Header
+		want    int
+	}{
+		{"missing", nil, 401},
+		{"bearer", http.Header{"Authorization": {"Bearer fixture-admin"}}, 204},
+		{"alternate", http.Header{"X-Management-Key": {"fixture-admin"}}, 204},
+		{"duplicate bearer", http.Header{"Authorization": {"Bearer fixture-admin", "Bearer fixture-other"}}, 400},
+		{"duplicate alternate", http.Header{"X-Management-Key": {"fixture-admin", "fixture-other"}}, 400},
+		{"both", http.Header{"Authorization": {"Bearer fixture-admin"}, "X-Management-Key": {"fixture-other"}}, 400},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "127.0.0.1:4444"
+			req.Header = test.headers
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != test.want || strings.Contains(rec.Body.String(), "fixture-") {
+				t.Fatalf("status = %d, want %d and no credential in the response", rec.Code, test.want)
+			}
+		})
+	}
+}
+
+func TestManagementLocalPasswordRotation(t *testing.T) {
+	h := &Handler{envSecret: "fixture-admin", failedAttempts: make(map[string]*attemptInfo), allowRemoteOverride: true}
+	h.SetLocalPassword("fixture-local")
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			h.SetLocalPassword("fixture-local")
+		}
+	}()
+	for range 100 {
+		if ok, _, _ := h.AuthenticateManagementKey("::1", true, "fixture-local"); !ok {
+			t.Error("local password rejected")
+			break
+		}
+	}
+	wg.Wait()
+	h.SetLocalPassword("fixture-new")
+	if ok, _, _ := h.AuthenticateManagementKey("::1", true, "fixture-local"); ok {
+		t.Fatal("old local password accepted")
+	}
+	if ok, _, _ := h.AuthenticateManagementKey("192.0.2.1", false, "fixture-new"); ok {
+		t.Fatal("local password accepted remotely")
+	}
+}

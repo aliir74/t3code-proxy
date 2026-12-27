@@ -305,7 +305,11 @@ func (h *Handler) reloadConfigAfterManagementSaveAsync(ctx context.Context, snap
 }
 
 // SetLocalPassword configures the runtime-local password accepted for localhost requests.
-func (h *Handler) SetLocalPassword(password string) { h.localPassword = password }
+func (h *Handler) SetLocalPassword(password string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.localPassword = password
+}
 
 // SetLogDirectory updates the directory where main.log should be looked up.
 func (h *Handler) SetLogDirectory(dir string) {
@@ -343,6 +347,12 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 		clientIP := c.ClientIP()
 		localClient := clientIP == "127.0.0.1" || clientIP == "::1"
 
+		// Do not let intermediaries and the handler select different credentials.
+		if len(c.Request.Header.Values("Authorization"))+len(c.Request.Header.Values("X-Management-Key")) > 1 {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "provide a single management key"})
+			return
+		}
+
 		// Accept either Authorization: Bearer <key> or X-Management-Key
 		var provided string
 		if ah := c.GetHeader("Authorization"); ah != "" {
@@ -378,6 +388,7 @@ func (h *Handler) AuthenticateManagementKey(clientIP string, localClient bool, p
 
 	h.mu.Lock()
 	cfg := h.cfg
+	localPassword := h.localPassword
 	var (
 		allowRemote bool
 		secretHash  string
@@ -446,7 +457,7 @@ func (h *Handler) AuthenticateManagementKey(clientIP string, localClient bool, p
 	}
 
 	if localClient {
-		if lp := h.localPassword; lp != "" {
+		if lp := localPassword; lp != "" {
 			if subtle.ConstantTimeCompare([]byte(provided), []byte(lp)) == 1 {
 				reset()
 				return true, 0, ""
