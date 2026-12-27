@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type { AxiosAdapter } from 'axios';
+import { apiCallApi } from '../src/services/api/apiCall';
 import { apiClient } from '../src/services/api/client';
 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
@@ -135,3 +136,23 @@ test('captured SIWC transport keeps original credentials and suppresses stale ev
   await expect(captured.delete('/oauth/session', { adapter: unauthorized })).rejects.toThrow();
   expect(events).toEqual([]);
 });
+
+for (const [status, message] of [
+  [400, 'invalid header'],
+  [413, 'request too large'],
+  [502, 'upstream response exceeds 16 MiB'],
+] as const) {
+  test(`API call keeps the hub's ${status} error separate from provider responses`, async () => {
+    apiClient.setConfig({ apiBase: 'https://proxy.invalid', managementKey: 'fixture-only' });
+    const adapter: AxiosAdapter = async (config) => {
+      throw {
+        isAxiosError: true,
+        config,
+        response: { status, headers: { 'x-cpa-version': 'fixture' }, data: { error: message } },
+      };
+    };
+    await expect(
+      apiCallApi.request({ method: 'GET', url: 'https://provider.invalid' }, { adapter })
+    ).rejects.toMatchObject({ name: 'ApiError', status, message });
+  });
+}

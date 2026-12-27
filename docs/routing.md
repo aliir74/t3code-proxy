@@ -226,7 +226,20 @@ Watch the cache numbers your client reports for each turn of a long conversation
 
 ## Retries
 
-When a request fails on one account, the hub tries another.
+When an eligible account returns a transient refusal, the hub can try another account
+in the same round. A client input error ends the request. Canceling the client request
+stops further attempts.
+
+OpenAI-compatible providers sometimes send an error object with HTTP 200. The hub
+checks the object's status before translating the reply and honors `Retry-After`
+on a 429. For HTTP refusals, a truncated error body or one larger than 1 MiB is
+discarded while the HTTP status and retry header remain available.
+
+A broken OpenAI-compatible SSE event ends the stream with an error. The 50 MiB
+line limit also applies to the combined data lines of an event. Once a stream is
+marked as truncated, the hub does not replay the generation, even if the client
+has yet to receive a token. Chat providers that send valid chunks and omit
+`[DONE]` at a clean end of stream remain supported.
 
 ```yaml
 routing:

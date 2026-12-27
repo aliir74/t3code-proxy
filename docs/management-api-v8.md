@@ -11,6 +11,10 @@ reads the hub through it (see [T3 Code](t3code.md)). Its routes are registered i
 
 The v8 endpoints use the same management key and remote-access policy as v0.
 Send `Authorization: Bearer <management-key>` or `X-Management-Key: <management-key>`.
+Send a single credential header. Repeated headers or a request with both headers
+return HTTP 400. Missing or invalid keys return 401. Remote access restrictions
+and temporary IP bans return 403.
+
 OAuth callbacks validate a pending login state and do not require a management-key
 header. Home mode disables local management endpoints for both versions.
 
@@ -165,6 +169,25 @@ retain the corresponding business operation's fields.
 | `/plugins/store` | GET | List the plugin store (supports optional `?refresh=true` to bypass cached release checks). |
 | `/plugins/store/<id>/install` | POST | Install or update a plugin. |
 | `/plugins/<id>/quota` | GET, POST, DELETE | Read, fetch, or reset plugin quota. |
+
+### Request validation and upstream errors
+
+For API calls, credential status changes, credential refreshes, cooldown resets and
+plugin quota commands, send one JSON object when using a request body. Trailing
+JSON or other non-whitespace data returns HTTP 400. A configured request body
+limit also applies to chunked requests.
+
+`POST /requests/api-call` accepts an absolute HTTP or HTTPS URL. The JSON request
+is limited to 8 MiB. Header values and data together must also fit in 8 MiB after
+`$TOKEN$` expansion. Exceeding either limit returns HTTP 413. A smaller configured
+server limit still applies to the incoming request.
+
+A completed upstream call returns HTTP 200 with the upstream status in
+`status_code`, including upstream errors. Calls that substitute `$TOKEN$` return
+a redirect to a different origin in this envelope without forwarding the credential.
+An unreadable upstream body or a body over 16 MiB returns HTTP 502 with an
+`error` string and no partial body. The same response size limit applies to plugin
+quota probes.
 
 ## Plan weights
 
