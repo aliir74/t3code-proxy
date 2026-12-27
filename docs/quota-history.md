@@ -32,6 +32,12 @@ banked resets and credit overage, xAI usage breakdown and pay-as-you-go state, A
 and their models, the last read's error, and the account's actions (read again, Claude reset
 grants, Codex reset quota). A provider whose accounts report no renewing window at all, such as
 an API key or an account whose read failed, is listed in the same kind of table below the pools.
+A reset less than a minute away shows `<1m`. A positive balance below half a percent shows
+`<1%` so it stays distinct from an exhausted window. Disabled accounts and Claude accounts
+that require sign-in show **Unavailable** for banked resets. If a quota read fails, open the
+account to check when the last successful reading was taken. The panel hides diagnostic text
+that appears to contain credentials.
+
 Account emails are shown; **Hide emails** blurs them and the choice is remembered in the browser.
 
 **Resets.** A calendar of every account window: one lane per window, grouped by provider and

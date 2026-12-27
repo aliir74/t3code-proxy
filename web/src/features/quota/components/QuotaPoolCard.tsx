@@ -22,6 +22,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import { accountDiagnostic } from '@/utils/accountDiagnostic';
 import { countLogins } from '@/utils/quota/mistralBudgets';
 import { Badge } from '@/components/ui/Badge';
 import { Button, IconButton } from '@/components/ui/Button';
@@ -216,7 +217,7 @@ export function QuotaPoolCard(props: QuotaPoolCardProps) {
       await onSaveWeights(next);
       setWeightsOpen(false);
     } catch (error: unknown) {
-      setSaveError(error instanceof Error ? error.message : String(error));
+      setSaveError(accountDiagnostic(t, error));
     } finally {
       setSaving(false);
     }
@@ -547,7 +548,9 @@ export function QuotaPoolCard(props: QuotaPoolCardProps) {
                   </p>
                   {weightsMode === 'error' && (
                     <p className={styles.weightsError} role="alert">
-                      {t('quota_pool.plan_weights_load_failed', { message: weightsError })}
+                      {t('quota_pool.plan_weights_load_failed', {
+                        message: accountDiagnostic(t, weightsError),
+                      })}
                     </p>
                   )}
                   {weightsMode === 'loading' && (

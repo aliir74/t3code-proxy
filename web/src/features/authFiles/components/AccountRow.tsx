@@ -1,5 +1,8 @@
+import { formatPoolPercent } from '@/features/quota/poolFormat';
+import { resolveQuotaErrorMessage } from '@/utils/quota/errors';
 import { useSyncExternalStore, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { accountDiagnostic } from '@/utils/accountDiagnostic';
 import { Badge, type BadgeTone } from '@/components/ui/Badge';
 import { Button, IconButton } from '@/components/ui/Button';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/DropdownMenu';
@@ -142,7 +145,9 @@ function StatusCell({ status }: { status: AccountStatus }) {
   return (
     <div className={styles.status}>
       {status.reason ? (
-        <Tooltip content={<span className={styles.reasonTip}>{status.reason}</span>}>
+        <Tooltip
+          content={<span className={styles.reasonTip}>{accountDiagnostic(t, status.reason)}</span>}
+        >
           <span tabIndex={0} className={styles.statusTrigger}>
             {badge}
           </span>
@@ -209,15 +214,24 @@ function QuotaCell({
     return (
       <div className={styles.quota} title={summary.label}>
         <span className={styles.meter} aria-hidden="true">
-          <span className={`${styles.meterFill} ${tone}`} style={{ width: `${summary.remaining}%` }} />
+          <span
+            className={`${styles.meterFill} ${tone}`}
+            style={{ width: `${summary.remaining}%` }}
+          />
         </span>
-        <span>{t('auth_files.quota_left', { percent: Math.round(summary.remaining) })}</span>
+        <span>{t('quota_accounts.percent_left', { value: formatPoolPercent(summary.remaining) })}</span>
       </div>
     );
   }
   if (quotaStatus === 'error') {
     return (
-      <Tooltip content={quota?.error || t('common.unknown_error')}>
+      <Tooltip
+        content={resolveQuotaErrorMessage(
+          t,
+          quota?.errorStatus,
+          quota?.error || t('common.unknown_error')
+        )}
+      >
         <span tabIndex={0} className={styles.quotaError}>
           {t('auth_files.quota_unavailable')}
         </span>
@@ -283,7 +297,7 @@ export function AccountRow(props: AccountRowProps) {
   const hasCooldown = Boolean(file.cooldownSnapshot?.records?.length);
   const noteValue = typeof file.note === 'string' ? file.note.trim() : '';
   const status = resolveAccountStatus(file, useCooldownNow(file));
-  const statusMessage = status.reason;
+  const statusMessage = status.reason && accountDiagnostic(t, status.reason);
 
   const handleRowClick = (event: MouseEvent<HTMLTableRowElement>) => {
     const target = event.target as HTMLElement;

@@ -35,10 +35,16 @@ export function summarizeCooldowns(snapshot: AuthFileCooldownSnapshot, nowMs: nu
     remainingSeconds: cooldownRemainingSeconds(record, snapshot.receivedAtMs, nowMs),
   }));
   const active = rows.filter((row) => row.remainingSeconds > 0);
+  const credentialSeconds = active.reduce(
+    (longest, row) =>
+      row.record.scope === 'credential' ? Math.max(longest, row.remainingSeconds) : longest,
+    0
+  );
   return {
     rows,
+    credentialSeconds,
     modelCount: active.filter((row) => row.record.scope === 'model').length,
-    credentialWide: active.some((row) => row.record.scope === 'credential'),
+    credentialWide: credentialSeconds > 0,
     earliestSeconds: active.length ? Math.min(...active.map((row) => row.remainingSeconds)) : 0,
   };
 }

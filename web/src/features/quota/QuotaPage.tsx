@@ -20,6 +20,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
+import { accountDiagnostic } from '@/utils/accountDiagnostic';
 import { useNavigate } from 'react-router-dom';
 import { authFilesApi, quotaHistoryApi, type QuotaHistory } from '@/services/api';
 import { Button } from '@/components/ui/Button';
@@ -231,7 +232,7 @@ export function QuotaPage() {
         setError('');
       } catch (err: unknown) {
         if (!isCurrent() || background) return;
-        const message = err instanceof Error ? err.message : t('notification.refresh_failed');
+        const message = accountDiagnostic(t, err);
         setError(message);
       } finally {
         if (isCurrent() && !background) {
@@ -449,7 +450,8 @@ export function QuotaPage() {
     [entries, historyReady, now, quotaHistory.history]
   );
   const canRead = useCallback(
-    (entry: QuotaFileEntry) => signIns.get(historyAuthIndex(entry.file)) !== 'required',
+    (entry: QuotaFileEntry) =>
+      !entry.file.disabled && signIns.get(historyAuthIndex(entry.file)) !== 'required',
     [signIns]
   );
   const poolHistory: QuotaHistory = useMemo(
@@ -496,7 +498,7 @@ export function QuotaPage() {
   );
   // Every tab's accounts, so switching tabs never reads them again.
   const bankedResets = useBankedResets(
-    entries,
+    entries.filter(canRead),
     !disableControls && filesGeneration === sessionGeneration
   );
   const refreshBankedResets = bankedResets.refresh;
@@ -577,7 +579,7 @@ export function QuotaPage() {
       showNotification(t('quota_pool.migration_done'), 'success');
       void refetchHistory();
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('common.unknown_error');
+      const message = accountDiagnostic(t, err);
       showNotification(t('quota_pool.plan_weights_save_failed', { message }), 'error');
     } finally {
       setMigrating(false);
@@ -832,7 +834,7 @@ export function QuotaPage() {
       try {
         result = await redeemBankedReset(entry.type, entry.file, reset);
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : t('common.unknown_error');
+        const message = accountDiagnostic(t, err);
         return t('quota_accounts.outcome_failed', { message });
       } finally {
         setRedeeming(null);
@@ -947,9 +949,11 @@ export function QuotaPage() {
     : '';
   const description =
     accountTotal === 0
-      ? loading || waitingForHistory
-        ? t('quota_overview.summary_loading')
-        : t('quota_overview.summary_none')
+      ? error
+        ? t('quota_overview.summary_unavailable')
+        : loading || waitingForHistory
+          ? t('quota_overview.summary_loading')
+          : t('quota_overview.summary_none')
       : [
           attentionCount > 0
             ? t('quota_overview.summary_attention', { count: attentionCount })
@@ -1111,7 +1115,7 @@ export function QuotaPage() {
           {lastLayout.views && tab === 'all' && view === 'pools' && rememberedSummary && (
             <Skeleton height={rememberedSummary} rounded={12} />
           )}
-          {lastLayout.views && <Skeleton height={28} width={320} rounded={6} />}
+          {lastLayout.views && <Skeleton height={28} width="min(320px, 100%)" rounded={6} />}
           <Skeleton height={rememberedFirstPool ?? 576} rounded={8} />
           <Skeleton height={180} rounded={8} />
         </div>
