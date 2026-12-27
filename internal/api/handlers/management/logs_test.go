@@ -955,3 +955,61 @@ func TestGetRequestLogByID_MatchesFullUUIDAndShortID(t *testing.T) {
 		t.Fatalf("body = %q, want %q", body, "uuid v7 request log content")
 	}
 }
+
+func TestGetLogsOrdersRotationsWithinOneSecond(t *testing.T) {
+	dir := t.TempDir()
+	for name, line := range map[string]string{
+		"main-2026-06-15T10-00-00.123.log": "first\n",
+		"main-2026-06-15T10-00-00.456.log": "second\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeMainLog(t, dir, "third\n")
+	h := newLogsTestHandler(dir, true)
+	resp := performGetLogs(t, h, "/v0/management/logs?limit=2")
+	if want := []string{"second", "third"}; !reflect.DeepEqual(resp.Lines, want) {
+		t.Fatalf("tail = %q, want %q", resp.Lines, want)
+	}
+}
+
+func BenchmarkLogCursorIdle(b *testing.B) {
+	dir := b.TempDir()
+	path := filepath.Join(dir, defaultLogFileName)
+	body := strings.Repeat("[2026-06-15 10:00:00] log message\n", 512)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	cursor, err := newLogCursor(path, int64(len(body)), 0)
+	if err != nil {
+		b.Fatal(err)
+	}
+	files := []string{path}
+	b.ReportAllocs()
+	for b.Loop() {
+		result, reset, errRead := readLogFilesFromCursor(dir, files, cursor, 1000)
+		if errRead != nil || reset || len(result.lines) != 0 || result.nextCursor != cursor {
+			b.Fatalf("idle read = %+v, reset = %v, err = %v", result, reset, errRead)
+		}
+	}
+}
+
+func TestLogCursorResumesFromScannedBoundary(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, defaultLogFileName)
+	writeMainLog(t, dir, "first\r\nsec")
+	acc := newLogAccumulator(0, 0)
+	if err := acc.consumeFile(path); err != nil {
+		t.Fatal(err)
+	}
+	appendMainLog(t, dir, "ond\nthird\n")
+	cursor, err := acc.position.cursor(acc.latest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := performGetLogs(t, newLogsTestHandler(dir, true), "/v0/management/logs?cursor="+url.QueryEscape(cursor))
+	if want := []string{"second", "third"}; resp.CursorReset || !reflect.DeepEqual(resp.Lines, want) {
+		t.Fatalf("resumed lines = %q, reset = %t, want %q without reset", resp.Lines, resp.CursorReset, want)
+	}
+}

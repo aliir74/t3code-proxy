@@ -49,3 +49,11 @@ describe('cursor log buffer', () => {
     expect(shouldCatchUp({ ...page, lines: [] }, 'old')).toBe(false);
   });
 });
+
+test('an unchanged poll preserves the parsed log cache but a reset still clears it', () => {
+  const first = applyLogPage(emptyLogBuffer(), { lines: ['A'], nextCursor: 'one' });
+  const idle = { lines: [], nextCursor: 'one' };
+  expect(applyLogPage(first, idle, 'one')).toBe(first);
+  expect(applyLogPage(first, { ...idle, nextCursor: 'two' }, 'one').cursor).toBe('two');
+  expect(applyLogPage(first, { ...idle, cursorReset: true }, 'one').buffer).toEqual([]);
+});

@@ -438,3 +438,34 @@ func TestHomeUpdatedAPIKeyOverridesParentWithAPIKeyAfterCapture(t *testing.T) {
 		t.Fatalf("coreusage.APIKeyFromContext = %q, want %q", got, "home-dispatched-key-b")
 	}
 }
+
+func TestLateStreamChunkDoesNotUseNextRequestsLog(t *testing.T) {
+	for _, captureEnabled := range []bool{false, true} {
+		name := "without capture"
+		if captureEnabled {
+			name = "with capture"
+		}
+		t.Run(name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			first := logging.NewDeferredAPICapture()
+			if captureEnabled {
+				c.Set(logging.DeferredAPIResponseContextKey, first)
+			}
+			h := &BaseAPIHandler{Cfg: &config.SDKConfig{}}
+			ctx, cancel := h.GetContextWithCancel(nil, c, t.Context())
+			cancel()
+
+			// Simulate Gin reusing this context while a stream producer winds down.
+			next := logging.NewDeferredAPICapture()
+			c.Set(logging.DeferredAPIResponseContextKey, next)
+			helps.AppendAPIResponseChunk(ctx, &config.Config{}, []byte("late response"))
+			if next.HasPayload() {
+				t.Fatal("late response was logged against the next request")
+			}
+			if first.HasPayload() != captureEnabled {
+				t.Fatalf("original request capture = %v, want %v", first.HasPayload(), captureEnabled)
+			}
+		})
+	}
+}

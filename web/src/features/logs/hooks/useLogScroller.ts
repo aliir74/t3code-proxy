@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction, UIEvent } from 'react';
 import type { LogState } from '../model/logTypes';
+import { INITIAL_VISIBLE_LINES } from '../model/logBuffer';
 
-const INITIAL_DISPLAY_LINES = 100;
 const LOAD_MORE_LINES = 200;
 const LOAD_MORE_THRESHOLD_PX = 72;
 
@@ -10,10 +10,38 @@ type LogAnchor = { id: number; offset: number };
 type LogRow = LogAnchor & { bottom: number };
 
 // IDs belong to the original stream, not to positions in a filtered buffer.
-export const findVisibleLogAnchor = (rows: readonly LogRow[]): LogAnchor | null => {
-  const row = rows.find((entry) => entry.bottom > 0);
-  return row ? { id: row.id, offset: row.offset } : null;
-};
+export function findVisibleLogAnchor(
+  count: number,
+  readRow: (index: number) => LogRow
+): LogAnchor | null {
+  // Rows are vertically ordered even when wrapping changes individual heights.
+  let start = 0;
+  let end = count;
+  let first: LogRow | null = null;
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2);
+    const row = readRow(middle);
+    if (row.bottom > 0) {
+      first = row;
+      end = middle;
+    } else {
+      start = middle + 1;
+    }
+  }
+  return first && { id: first.id, offset: first.offset };
+}
+
+function readVisibleLogAnchor(node: HTMLDivElement): LogAnchor | null {
+  // Both raw and formatted views keep log rows together under one parent.
+  const rows = node.querySelector('[data-log-id]')?.parentElement?.children;
+  if (!rows) return null;
+  const top = node.getBoundingClientRect().top + node.clientTop;
+  return findVisibleLogAnchor(rows.length, (index) => {
+    const row = rows[index] as HTMLElement;
+    const rect = row.getBoundingClientRect();
+    return { id: Number(row.dataset.logId), offset: rect.top - top, bottom: rect.bottom - top };
+  });
+}
 
 export const getLogAnchorAdjustment = (
   anchor: LogAnchor,
@@ -44,6 +72,7 @@ export const isNearBottom = (node: HTMLDivElement | null) => {
 };
 
 interface UseLogScrollerOptions {
+  active: boolean;
   logState: LogState;
   setLogState: Dispatch<SetStateAction<LogState>>;
   bufferStart?: number;
@@ -69,6 +98,7 @@ interface UseLogScrollerReturn {
 
 export function useLogScroller(options: UseLogScrollerOptions): UseLogScrollerReturn {
   const {
+    active,
     logState,
     setLogState,
     bufferStart = 0,
@@ -102,7 +132,7 @@ export function useLogScroller(options: UseLogScrollerOptions): UseLogScrollerRe
     pendingPrependScrollRef.current = null;
     pendingScrollToBottomRef.current = true;
     setLogState((prev) => {
-      const visibleFrom = Math.max(prev.buffer.length - INITIAL_DISPLAY_LINES, 0);
+      const visibleFrom = Math.max(prev.buffer.length - INITIAL_VISIBLE_LINES, 0);
       return prev.visibleFrom === visibleFrom ? prev : { ...prev, visibleFrom };
     });
     const node = logViewerRef.current;
@@ -125,7 +155,7 @@ export function useLogScroller(options: UseLogScrollerOptions): UseLogScrollerRe
   const prependVisibleLines = useCallback(() => {
     const node = logViewerRef.current;
     if (!node || pendingPrependScrollRef.current || !canLoadMore) return;
-    anchorRef.current = findVisibleLogAnchor(readLogRows(node));
+    anchorRef.current = readVisibleLogAnchor(node);
     // Retain the height fallback for existing callers without data-log-id rows.
     pendingPrependScrollRef.current = {
       scrollHeight: node.scrollHeight,
@@ -140,18 +170,16 @@ export function useLogScroller(options: UseLogScrollerOptions): UseLogScrollerRe
   const handleLogScroll = useCallback(
     (e: UIEvent<HTMLDivElement>) => {
       const node = e.currentTarget;
-      const rows = readLogRows(node);
       const movedUp = node.scrollTop < lastScrollTopRef.current;
       if (movedUp && followingRef.current) {
         pendingScrollToBottomRef.current = false;
         followingRef.current = false;
         setIsFollowing(false);
-        newestIdRef.current = rows.length ? rows[rows.length - 1].id : null;
       }
       // Reaching the bottom while browsing does not discard the expanded history;
       // the explicit resume action is what restores the 100-line live window.
       lastScrollTopRef.current = node.scrollTop;
-      anchorRef.current = findVisibleLogAnchor(rows);
+      anchorRef.current = readVisibleLogAnchor(node);
       if (!followingRef.current && node.scrollTop <= LOAD_MORE_THRESHOLD_PX) {
         prependVisibleLines();
       }
@@ -172,7 +200,8 @@ export function useLogScroller(options: UseLogScrollerOptions): UseLogScrollerRe
       setPendingLines(0);
       setHistoryEvicted(false);
     }
-    if (!node) return;
+    // The source selector unmounts the viewer. Restore its position when it returns.
+    if (!active || !node) return;
     const rows = readLogRows(node);
     const newestId = rows.length ? rows[rows.length - 1].id : null;
     const prepend = pendingPrependScrollRef.current;
@@ -205,8 +234,9 @@ export function useLogScroller(options: UseLogScrollerOptions): UseLogScrollerRe
     }
     pendingPrependScrollRef.current = null;
     lastScrollTopRef.current = node.scrollTop;
-    anchorRef.current = findVisibleLogAnchor(readLogRows(node));
+    anchorRef.current = readVisibleLogAnchor(node);
   }, [
+    active,
     bufferStart,
     loading,
     logState.buffer,

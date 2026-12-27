@@ -653,10 +653,13 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 		parentCtx = tracearchive.Inherit(parentCtx, requestCtx)
 	}
 	if c != nil && logging.DeferredAPICaptureFromContext(parentCtx) == nil && !logging.DeferredAPIRequestCaptureDisabled(parentCtx) {
-		if value, exists := c.Get(logging.DeferredAPIResponseContextKey); exists {
-			if capture, ok := value.(*logging.DeferredAPICapture); ok && capture != nil {
-				parentCtx = logging.WithDeferredAPICapture(parentCtx, capture)
-			}
+		// Snapshot both presence and absence. A producer may finish after Gin
+		// has returned this context to the pool for a different request.
+		value, _ := c.Get(logging.DeferredAPIResponseContextKey)
+		if capture, _ := value.(*logging.DeferredAPICapture); capture != nil {
+			parentCtx = logging.WithDeferredAPICapture(parentCtx, capture)
+		} else {
+			parentCtx = logging.WithDeferredAPIRequestCaptureDisabled(parentCtx)
 		}
 	}
 	if requestCtx != nil && logging.GetRequestID(parentCtx) == "" {
