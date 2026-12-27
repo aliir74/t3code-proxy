@@ -1418,6 +1418,7 @@ func openAICompatStreamDataError(payload []byte, eventName string) (statusErr, b
 }
 
 type statusErr struct {
+	cause              error
 	code               int
 	msg                string
 	retryAfter         *time.Duration
@@ -1430,6 +1431,8 @@ type statusErr struct {
 	// diagnostic is a content-free detail for logs only; it never reaches clients.
 	diagnostic string
 }
+
+func (e statusErr) Unwrap() error { return e.cause }
 
 func (e statusErr) Error() string {
 	if e.msg != "" {
