@@ -2064,3 +2064,66 @@ func TestCodexBillingQuotaBootstrapFailoverAndTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexSubscriptionSharingUsageLimitBootstrapFailover(t *testing.T) {
+	const sharingErrorFrame = `{"type":"error","error":{"message":"The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.","type":"invalid_request_error","param":null,"code":"subscription_sharing_usage_limit_exceeded"},"sequence_number":3}`
+
+	t.Run("sse_before_output_fails_over_as_credential_scoped_429", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: %s\n\n", codexCreatedEvent, codexInProgressEvent, sharingErrorFrame)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}))
+		defer srv.Close()
+
+		cfg := codexBufferingConfig(true)
+		cfg.Codex.ModelLevelCooling = true
+		exec := NewCodexExecutor(cfg)
+		req, opts := codexTestRequest()
+		result, err := exec.ExecuteStream(context.Background(), codexTestAuth(srv.URL), req, opts)
+		if err == nil {
+			t.Fatalf("expected direct failover error from ExecuteStream, got result=%v", result)
+		}
+		if got := statusCodeFromTestError(t, err); got != http.StatusTooManyRequests {
+			t.Fatalf("status code = %d, want 429", got)
+		}
+		var scoped interface{ IsCredentialScoped() bool }
+		if !errors.As(err, &scoped) || !scoped.IsCredentialScoped() {
+			t.Fatalf("expected credential-scoped error even with modelLevelCooling=true, got %T %v", err, err)
+		}
+	})
+
+	t.Run("ws_before_output_fails_over_without_disconnect_notify", func(t *testing.T) {
+		server := codexWebsocketServerHoldingConnection(t, codexCreatedEvent, codexInProgressEvent, sharingErrorFrame)
+		defer server.Close()
+
+		cfg := codexBufferingConfig(true)
+		cfg.Codex.ModelLevelCooling = true
+		exec := NewCodexWebsocketsExecutor(cfg)
+		exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
+
+		const sessionID = "issue-8929-ws-session"
+		disconnectCh := exec.UpstreamDisconnectChan(sessionID)
+		req, opts := codexWebsocketRequest()
+		opts.Metadata = map[string]any{cliproxyexecutor.ExecutionSessionMetadataKey: sessionID}
+		result, err := exec.ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+		if err == nil {
+			t.Fatalf("expected direct failover error from ExecuteStream, got result=%v", result)
+		}
+		if got := statusCodeFromTestError(t, err); got != http.StatusTooManyRequests {
+			t.Fatalf("status code = %d, want 429", got)
+		}
+		var scoped interface{ IsCredentialScoped() bool }
+		if !errors.As(err, &scoped) || !scoped.IsCredentialScoped() {
+			t.Fatalf("expected credential-scoped error even with modelLevelCooling=true, got %T %v", err, err)
+		}
+		select {
+		case disconnectErr := <-disconnectCh:
+			t.Fatalf("pre-output subscription sharing usage limit error must not notify downstream disconnect, got %v", disconnectErr)
+		default:
+		}
+	})
+}

@@ -276,6 +276,9 @@ func (e *responsesWebsocketPayloadError) StatusCode() int {
 
 func responsesWebsocketErrorMessageFromPayload(payload []byte) *interfaces.ErrorMessage {
 	status := int(ojson.GetBytesNoCopy(payload, "status").Int())
+	if isSubscriptionSharingLimit(payload) {
+		status = http.StatusTooManyRequests
+	}
 	if status <= 0 {
 		status = int(ojson.GetBytesNoCopy(payload, "status_code").Int())
 	}
