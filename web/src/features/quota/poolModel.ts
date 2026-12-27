@@ -619,8 +619,20 @@ const REFILL_SLACK_MS = 10 * MINUTE_MS;
  */
 export function resetBetween(previous: TrackPoint, point: TrackPoint): number | null {
   const due = previous.resetsAt;
-  if (due !== null && due > previous.t && due <= point.t) return due;
   const rise = point.remaining - previous.remaining;
+  if (due !== null && due > previous.t && due <= point.t) {
+    // A provider can postpone a deadline just as we cross it. A small
+    // revision with a continuing counter is still the same window.
+    const tolerance = Math.max(HOUR_MS, (previous.periodHours ?? 0) * HOUR_MS * 0.02);
+    if (
+      point.resetsAt !== null &&
+      point.resetsAt > point.t &&
+      point.resetsAt - due <= tolerance &&
+      rise < JUMP_MIN_POINTS
+    )
+      return null;
+    return due;
+  }
   if (point.t <= previous.t || rise < JUMP_MIN_POINTS) return null;
   const opened =
     point.resetsAt !== null && point.periodHours
@@ -694,7 +706,11 @@ export function remainingAt(track: AccountTrack, t: number): number {
   if (index < 0) return track.points[0].remaining;
   const point = track.points[index];
   // A deadline already expired when sampled cannot supersede that reading.
-  if (point.resetsAt !== null && point.resetsAt > point.t && point.resetsAt <= t) return 100;
+  if (point.resetsAt !== null && point.resetsAt > point.t && point.resetsAt <= t) {
+    // When replaying history, suppress spikes at a subsequently corrected deadline.
+    const next = track.points[index + 1];
+    if (!next || resetBetween(point, next) !== null) return 100;
+  }
   return point.remaining;
 }
 
@@ -1316,7 +1332,11 @@ const clip = (points: readonly SeriesPoint[], from: number, to: number): SeriesP
 
 export function buildPoolView(history: QuotaHistory, options: PoolViewOptions): PoolView {
   const { provider, now, spanStart, spanEnd, burnWindowHours } = options;
-  const tracks = buildAccountTracks(history, provider, options.window, options.weights);
+  // Replaying a corrected deadline may consult the next poll, but never one beyond now.
+  const asOf = history.samples.some((sample) => sample.t > now)
+    ? { ...history, samples: history.samples.filter((sample) => sample.t <= now) }
+    : history;
+  const tracks = buildAccountTracks(asOf, provider, options.window, options.weights);
   const max = poolMax(tracks);
   const empty: PoolView = {
     provider,
@@ -1353,7 +1373,7 @@ export function buildPoolView(history: QuotaHistory, options: PoolViewOptions): 
   const factor = FUTURE_USAGE_FACTOR[options.futureUsage];
   const simEnd = Math.max(spanEnd, now + (options.minProjectionMs ?? 8 * DAY_MS));
   const simAccounts = simAccountsAt(tracks, now);
-  const byAccount = samplesByAccount(history);
+  const byAccount = samplesByAccount(asOf);
   simAccounts.forEach((account, index) => {
     const samples = byAccount.get(account.authIndex) ?? [];
     account.shortWindow = learnShortWindow(samples, tracks[index], now);

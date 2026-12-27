@@ -297,13 +297,22 @@ export function projectResetLane(
       let startMs = lane.monthly ? addMonths(deadline, -1) : deadline - periodMs;
       if (startMs >= first.at) startMs = first.at - periodMs;
       windows = project(startMs, spanStart, Math.min(startMs, spanEnd));
-      for (const reset of lane.observed) {
-        windows.push({ startMs, endMs: reset.at });
-        startMs = reset.at;
-      }
+      const appendThrough = (endMs: number) => {
+        // A long gap can span whole unseen periods. Keep their labels empty.
+        if (endMs - startMs > periodMs * 1.5) {
+          for (const window of project(endMs, startMs, endMs)) {
+            if (window.endMs === endMs || window.endMs <= startMs + periodMs / 2) continue;
+            windows.push({ startMs, endMs: window.endMs });
+            startMs = window.endMs;
+          }
+        }
+        windows.push({ startMs, endMs });
+        startMs = endMs;
+      };
+      for (const reset of lane.observed) appendThrough(reset.at);
       const next = lane.resetsAt;
       if (next !== null) {
-        windows.push({ startMs, endMs: next });
+        appendThrough(next);
         windows.push(
           ...project(next, Math.max(next, spanStart), spanEnd).filter(
             (window) => window.endMs > next

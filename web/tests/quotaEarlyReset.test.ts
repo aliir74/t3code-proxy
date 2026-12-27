@@ -102,6 +102,41 @@ describe('early weekly refills', () => {
     expect(bars.map((bar) => bar.remaining)).toEqual([17, 94, 100]);
   });
 
+  test('a deadline delayed across a poll creates neither a spike nor a second charge', () => {
+    const history = recorded(now + H);
+    const oldDeadline = now - 0.5 * H;
+    history.samples[3].windows.seven_day = {
+      usedPercent: 85,
+      periodHours: 168,
+      resetsAt: oldDeadline,
+    };
+    history.samples[4].windows.seven_day.usedPercent = 86;
+    const [week] = buildResetLanes(history, { now });
+    expect(week.observed).toEqual([]);
+    const view = buildPoolView(history, options);
+    expect(view.burnEstimate.ticks).toBe(6);
+    expect(view.jumps.filter((jump) => !jump.projected)).toEqual([]);
+    expect(view.nextReset?.at).toBe(now + H);
+  });
+
+  test('a later deadline correction is unavailable to a forecast made before that poll', () => {
+    const history = recorded(now + H);
+    history.samples[3].windows.seven_day.resetsAt = now - 0.5 * H;
+    const earlier = { ...options, now: now - 0.25 * H };
+    const prefix = { ...history, samples: history.samples.slice(0, -1) };
+    expect(buildPoolView(history, earlier)).toEqual(buildPoolView(prefix, earlier));
+  });
+
+  test('a new period opening between polls can confirm a refill even after heavy use', () => {
+    const history = recorded(refill + 168 * H);
+    history.samples[3].windows.seven_day.usedPercent = 15;
+    history.samples[4].windows.seven_day.usedPercent = 18;
+    expect(buildResetLanes(history, { now })[0].observed).toMatchObject([
+      { at: refill, unspent: 17 },
+    ]);
+    expect(buildPoolView(history, options).burnEstimate.ticks).toBe(21);
+  });
+
   test('a repeated expired deadline cannot overwrite newer reported usage', () => {
     const history = recorded(refill);
     history.samples[0].windows.seven_day.resetsAt = refill;
