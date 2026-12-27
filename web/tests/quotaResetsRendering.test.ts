@@ -89,6 +89,18 @@ describe('ResetsView rendering', () => {
     expect(markup).toContain('data-now=""');
   });
 
+  test('an early refill shows the unspent share even when the deadline stays put', () => {
+    const before = history.samples[0];
+    const after = {
+      ...before,
+      t: NOW,
+      windows: { seven_day: { ...before.windows.seven_day, usedPercent: 3 } },
+    };
+    const markup = render({ history: { ...history, samples: [before, after] } });
+    expect(markup).toContain('25% unspent at reset');
+    expect(markup).toContain('97% · ');
+  });
+
   test('banked resets get an expiry marker and a Use reset action', () => {
     const markup = render();
     expect(markup).toContain('Banked reset expires');

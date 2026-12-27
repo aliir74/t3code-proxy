@@ -546,21 +546,14 @@ export function buildAccountTracks(
     const samples = byAccount.get(account.authIndex) ?? [];
     const windowKey = selectWindowKey(samples, choice, provider);
     if (!windowKey) return;
-    const points: TrackPoint[] = [];
+    const points = windowPoints(samples, windowKey, provider);
     let latestReading = -Infinity;
-    samples.forEach((sample) => {
-      if (sample.error) return;
-      latestReading = Math.max(latestReading, sample.t);
-      const window: QuotaHistoryWindow | undefined = sample.windows[windowKey];
-      if (!window || window.usedPercent == null) return;
-      points.push({
-        t: sample.t,
-        remaining: clampPercent(100 - window.usedPercent),
-        resetsAt: window.resetsAt,
-        periodHours: window.periodHours,
-      });
-    });
-    if (provider === 'antigravity') dropTransientRefills(points);
+    for (let i = samples.length - 1; i >= 0; i -= 1) {
+      if (!samples[i].error) {
+        latestReading = samples[i].t;
+        break;
+      }
+    }
     if (points.length === 0) return;
     // The account still reports but no longer lists this window (Antigravity
     // drops a model group an account loses): it has left this pool, and its
@@ -583,6 +576,29 @@ export function buildAccountTracks(
   return tracks;
 }
 
+/** Successful readings of one window, shared by the pool and reset calendar. */
+export function windowPoints(
+  samples: readonly QuotaHistorySample[],
+  key: string,
+  provider: PoolProvider,
+  until = Infinity
+): TrackPoint[] {
+  const points: TrackPoint[] = [];
+  for (const sample of samples) {
+    if (sample.error || sample.t > until) continue;
+    const window = sample.windows[key];
+    if (window?.usedPercent == null) continue;
+    points.push({
+      t: sample.t,
+      remaining: clampPercent(100 - window.usedPercent),
+      resetsAt: window.resetsAt,
+      periodHours: window.periodHours,
+    });
+  }
+  if (provider === 'antigravity') dropTransientRefills(points);
+  return points;
+}
+
 /** How long a window may go unreported before it counts as retired. */
 const retireGraceMs = (history: QuotaHistory): number =>
   Math.max(CURRENT_WINDOW_GRACE_MS, 3 * history.intervalSeconds * 1000);
@@ -592,6 +608,26 @@ const SUSPECT_REFILL_POINTS = 20;
 /** Readings returning to within this many points of the earlier level undo the refill. */
 const REFILL_UNDONE_POINTS = 10;
 const REFILL_SLACK_MS = 10 * MINUTE_MS;
+
+/**
+ * A changed deadline alone can be a correction. For an unscheduled refill,
+ * use the first reading that shows it. Ignore small counter corrections and
+ * partial increases far from full, which need not start a fresh allowance.
+ */
+export function resetBetween(previous: TrackPoint, point: TrackPoint): number | null {
+  const due = previous.resetsAt;
+  if (due !== null && due > previous.t && due <= point.t) return due;
+  const rise = point.remaining - previous.remaining;
+  if (point.t <= previous.t || rise < JUMP_MIN_POINTS) return null;
+  const opened =
+    point.resetsAt !== null && point.periodHours
+      ? point.resetsAt - point.periodHours * HOUR_MS
+      : null;
+  if (point.remaining >= 90 || (opened !== null && opened > previous.t && opened <= point.t)) {
+    return point.t;
+  }
+  return null;
+}
 
 /**
  * Antigravity sometimes answers with every window untouched while an account
@@ -752,17 +788,18 @@ function observeBurn(track: AccountTrack, now: number, hours: number): BurnObser
   let previous = track.points[first];
   for (let i = first + 1; i <= last; i += 1) {
     const point = track.points[i];
-    const reset = previous.resetsAt;
-    const refilled = reset !== null && reset > previous.t && reset <= point.t;
-    if (refilled || point.remaining > previous.remaining) {
-      finishTicks(refilled ? reset : point.t);
+    const reset = resetBetween(previous, point);
+    if (reset !== null || point.remaining > previous.remaining) {
+      finishTicks(reset ?? point.t);
     }
-    const baseline = refilled ? 100 : previous.remaining;
+    const baseline = reset !== null ? 100 : previous.remaining;
     const drop = Math.max(0, baseline - point.remaining);
     if (point.t > start && drop > 0) {
       consumed += drop;
       // Midpoint of the polling bracket, bounded by the selected lookback.
-      const t = (Math.max(from, refilled ? reset : previous.t) + point.t) / 2;
+      // An inferred refill is only known to have happened between polls.
+      const after = reset !== null && reset === previous.resetsAt ? reset : previous.t;
+      const t = (Math.max(from, after) + point.t) / 2;
       lastTick = { t, observedAt: point.t, consumed };
       firstTick ??= lastTick;
     }

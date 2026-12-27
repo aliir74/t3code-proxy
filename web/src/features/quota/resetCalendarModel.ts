@@ -10,7 +10,13 @@
 
 import type { QuotaBudget, QuotaHistory, QuotaHistorySample } from '@/services/api';
 import { readWindow } from './accountRows';
-import { samplesByAccount, windowPeriodHours, type PoolProvider } from './poolModel';
+import {
+  resetBetween,
+  samplesByAccount,
+  windowPeriodHours,
+  windowPoints,
+  type PoolProvider,
+} from './poolModel';
 import { DAY_MS, HOUR_MS, windowsIn } from './quotaTimelineModel';
 
 /** The resets view's window filter value that shows every window. */
@@ -47,6 +53,8 @@ export function periodClassHours(value: PeriodClass): number {
 /** A window reset the history saw happen, with what was left at the last reading before it. */
 export interface ObservedReset {
   at: number;
+  /** The original deadline bounds the window that was cut short. */
+  originalDeadline?: number;
   /** Remaining percent at the last reading before the reset; null when never read. */
   unspent: number | null;
 }
@@ -84,9 +92,6 @@ export interface ResetLaneOptions {
   providers?: readonly PoolProvider[];
 }
 
-/** A reset counts as the same instant within this tolerance (hub rounding, clock skew). */
-const resetTolerance = (periodHours: number) => Math.max(HOUR_MS, periodHours * HOUR_MS * 0.02);
-
 const isRenewing = (
   window:
     { usedPercent: number | null; periodHours: number | null; resetsAt: number | null } | undefined
@@ -102,34 +107,22 @@ export function observedResets(
   samples: readonly QuotaHistorySample[],
   key: string,
   periodHours: number,
-  now: number
+  now: number,
+  provider = ''
 ): ObservedReset[] {
-  const tolerance = resetTolerance(periodHours);
+  const points = windowPoints(samples, key, provider, now);
   const out: ObservedReset[] = [];
-  let current: { resetsAt: number; remaining: number | null } | null = null;
-  const close = () => {
-    if (current && current.resetsAt <= now) {
-      out.push({ at: current.resetsAt, unspent: current.remaining });
+  for (let i = 0; i < points.length; i += 1) {
+    const point = points[i];
+    const next = points[i + 1];
+    const at = next ? resetBetween(point, next) : point.resetsAt;
+    if (at === null || at <= point.t || at > now) continue;
+    const reset: ObservedReset = { at, unspent: point.remaining };
+    if (point.resetsAt !== null && point.resetsAt > at && periodHours > 0) {
+      reset.originalDeadline = point.resetsAt;
     }
-  };
-  samples.forEach((sample) => {
-    if (sample.error || sample.t > now) return;
-    const window = sample.windows[key];
-    if (!window || window.resetsAt === null) return;
-    if (current && sample.t >= current.resetsAt) {
-      // The reading after a reset belongs to the next window.
-      close();
-      current = null;
-    }
-    if (current && Math.abs(window.resetsAt - current.resetsAt) > tolerance) {
-      close();
-      current = null;
-    }
-    const remaining =
-      window.usedPercent == null ? null : Math.min(100, Math.max(0, 100 - window.usedPercent));
-    current = { resetsAt: window.resetsAt, remaining: remaining ?? current?.remaining ?? null };
-  });
-  close();
+    out.push(reset);
+  }
   return out;
 }
 
@@ -147,7 +140,7 @@ export function buildResetLanes(history: QuotaHistory, options: ResetLaneOptions
     const labels = new Map<string, string>();
     const budgets = new Map<string, QuotaBudget>();
     samples.forEach((sample) => {
-      if (sample.error) return;
+      if (sample.error || sample.t > now) return;
       Object.entries(sample.windows).forEach(([key, window]) => {
         if (!isRenewing(window)) return;
         if (!keys.includes(key)) keys.push(key);
@@ -166,7 +159,7 @@ export function buildResetLanes(history: QuotaHistory, options: ResetLaneOptions
       // A month is not a fixed number of hours: roll a passed monthly reset by calendar months.
       const resetsAt =
         monthly && reading
-          ? rollMonthly(latestReset(samples, key), now)
+          ? rollMonthly(latestReset(samples, key, now), now)
           : (reading?.resetsAt ?? null);
       lanes.push({
         id: `${account.authIndex}:${key}`,
@@ -185,17 +178,22 @@ export function buildResetLanes(history: QuotaHistory, options: ResetLaneOptions
         resetsAt,
         readAt: reading?.readAt ?? null,
         budget: budgets.get(key) ?? null,
-        observed: observedResets(samples, key, periodHours, now),
+        observed: observedResets(samples, key, periodHours, now, account.provider),
       });
     });
   });
   return lanes;
 }
 
-const latestReset = (samples: readonly QuotaHistorySample[], key: string): number | null => {
+const latestReset = (
+  samples: readonly QuotaHistorySample[],
+  key: string,
+  now: number
+): number | null => {
   for (let i = samples.length - 1; i >= 0; i -= 1) {
     const window = samples[i].windows[key];
-    if (!samples[i].error && window && window.resetsAt !== null) return window.resetsAt;
+    if (samples[i].t <= now && !samples[i].error && window?.usedPercent != null)
+      return window.resetsAt;
   }
   return null;
 };
@@ -276,21 +274,43 @@ export function projectResetLane(
   const span = spanEnd - spanStart;
   if (!(span > 0)) return [];
   const periodMs = lane.periodHours * HOUR_MS;
-  const tolerance = resetTolerance(lane.periodHours);
+  const observed = new Map(lane.observed.map((reset) => [reset.at, reset.unspent]));
 
   let windows: { startMs: number; endMs: number }[];
   if (lane.usageTriggered) {
     // Only the window running now: past ones are slivers back to back at this scale.
+    const lastReset = lane.observed[lane.observed.length - 1]?.at ?? -Infinity;
     windows =
       lane.resetsAt !== null && lane.resetsAt > now
-        ? [{ startMs: lane.resetsAt - periodMs, endMs: lane.resetsAt }]
+        ? [{ startMs: Math.max(lastReset, lane.resetsAt - periodMs), endMs: lane.resetsAt }]
         : [];
-  } else if (lane.resetsAt === null) {
-    windows = [];
-  } else if (lane.monthly) {
-    windows = monthlyWindowsIn(lane.resetsAt, spanStart, spanEnd);
   } else {
-    windows = windowsIn(lane.resetsAt, periodMs, spanStart, spanEnd);
+    const project = (anchor: number, from: number, to: number) =>
+      lane.monthly ? monthlyWindowsIn(anchor, from, to) : windowsIn(anchor, periodMs, from, to);
+    const first = lane.observed[0];
+    if (!first) {
+      windows = lane.resetsAt === null ? [] : project(lane.resetsAt, spanStart, spanEnd);
+    } else {
+      // Project only outside the observed boundaries. Back-projecting from the
+      // latest deadline alone would erase short windows after an early reset.
+      const deadline = first.originalDeadline ?? first.at;
+      let startMs = lane.monthly ? addMonths(deadline, -1) : deadline - periodMs;
+      if (startMs >= first.at) startMs = first.at - periodMs;
+      windows = project(startMs, spanStart, Math.min(startMs, spanEnd));
+      for (const reset of lane.observed) {
+        windows.push({ startMs, endMs: reset.at });
+        startMs = reset.at;
+      }
+      const next = lane.resetsAt;
+      if (next !== null) {
+        windows.push({ startMs, endMs: next });
+        windows.push(
+          ...project(next, Math.max(next, spanStart), spanEnd).filter(
+            (window) => window.endMs > next
+          )
+        );
+      }
+    }
   }
 
   const toPercent = (ms: number) => ((ms - spanStart) / span) * 100;
@@ -305,8 +325,7 @@ export function projectResetLane(
       if (state === 'live' && lane.resetsAt !== null && window.endMs === lane.resetsAt) {
         remaining = lane.remaining;
       } else if (state === 'past') {
-        const seen = lane.observed.find((reset) => Math.abs(reset.at - window.endMs) <= tolerance);
-        remaining = seen?.unspent ?? null;
+        remaining = observed.get(window.endMs) ?? null;
       }
       return {
         startMs: window.startMs,
