@@ -29,6 +29,7 @@ $label-x: $tier-pad + 1px + $index-size + 8px; // where tier names begin
 }
 
 .inlineError {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -520,6 +521,7 @@ $label-x: $tier-pad + 1px + $index-size + 8px; // where tier names begin
 
   @include mobile {
     flex-basis: 100%;
+    min-height: 2lh;
     margin-left: $index-size + 8px;
   }
 }

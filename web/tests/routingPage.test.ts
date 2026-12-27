@@ -61,6 +61,65 @@ afterAll(async () => {
 });
 
 describe('routing board rendering', () => {
+  test('cooldown expiry restores the preferred account and retry copy follows the draft', async () => {
+    await i18n.changeLanguage('en');
+    const board = buildRoutingBoard({}, [
+      {
+        name: 'preferred.json',
+        type: 'codex',
+        priority: 10,
+        unavailable: true,
+        cooldownSnapshot: {
+          receivedAtMs: 1000,
+          records: [
+            {
+              scope: 'credential',
+              reason: 'credential_quota',
+              remainingSeconds: 65,
+              retryAt: '2026-01-01T00:01:05Z',
+              httpStatus: 429,
+            },
+          ],
+        },
+      },
+      { name: 'reserve.json', type: 'codex', priority: 0 },
+    ]);
+    const render = (nowMs: number, requestRetry: number) => {
+      const draft = draftFromBoard(board);
+      draft.settings.requestRetry = requestRetry;
+      return renderToStaticMarkup(
+        createElement(TierLadder, {
+          members: new Map(board.members.map((member) => [member.key, member])),
+          draft,
+          preview: resolveRoute(board, draft, { channels: {}, credentials: {} }, null, nowMs),
+          priorities: {},
+          model: null,
+          nowMs,
+          theme: 'light',
+          entryControl: null,
+          dragKey: null,
+          onDragKeyChange: () => {},
+          onMove: () => {},
+          onStep: () => {},
+          onEditWeights: () => {},
+        })
+      );
+    };
+    const held = render(1000, 2);
+    expect(cardMarkup(held, 'cred:preferred.json')).toContain('Cooling 2m');
+    expect(cardMarkup(held, 'cred:reserve.json')).toContain('100%');
+    expect(held).toContain('after 2 more retry rounds');
+    const last = render(65_999, 1);
+    expect(last).toContain('Cooling 1s');
+    expect(last).toContain('after one more retry round');
+    const ready = render(66_000, 0);
+    expect(ready).not.toContain('Cooling');
+    expect(cardMarkup(ready, 'cred:preferred.json')).toContain('100%');
+    expect(cardMarkup(ready, 'cred:reserve.json')).not.toContain('100%');
+    expect(ready).toContain('Returns an error');
+    expect(ready).not.toContain('retry round');
+  });
+
   test('renders tiers on a rail with drop gaps, states and accessible controls', async () => {
     await i18n.changeLanguage('en');
     const board = buildRoutingBoard(RAW, FILES);

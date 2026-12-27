@@ -4,6 +4,7 @@
  * through. Query switches (all optional):
  * - `activity=empty`: no traffic in the window (Activity empty state)
  * - `logs=off`: file logging switched off (Logs disabled state)
+ * - `routing=error` or `routing=cooldown`: simulate a failed credential read or a timed hold
  * - `keys=none`: no client access keys configured (Connect fallback)
  * Never imported by production code: devFixture.ts is behind `import.meta.env.DEV`.
  */
@@ -204,10 +205,40 @@ export function installHubPagesFixture(base: AxiosAdapter): void {
           'api-keys': noKeys ? [] : ['sk-hub-laptop-7d1e9c42b6', 'sk-hub-desktop-a83f0e5d19'],
         },
         observability: { logs: { 'logging-to-file': loggingToFile, 'request-log': false } },
-        routing: { strategy: 'round-robin' },
+        routing: {
+          strategy: 'round-robin',
+          ...(params.has('routing') && { retry: { 'request-retry': 2 } }),
+        },
       });
     }
     if (method === 'get' && path === '/credentials') {
+      const routing = new URLSearchParams(window.location.search).get('routing');
+      if (routing === 'error') throw new Error('Credential service unavailable');
+      if (routing === 'cooldown') {
+        const now = Date.now();
+        return respond({
+          observed_at: new Date(now).toISOString(),
+          files: [
+            {
+              name: 'preferred.json',
+              email: 'preferred@example.test',
+              type: 'codex',
+              priority: 10,
+              unavailable: true,
+              cooldowns: [
+                {
+                  scope: 'credential',
+                  reason: 'credential_quota',
+                  retry_at: new Date(now + 65_000).toISOString(),
+                  remaining_seconds: 65,
+                  http_status: 429,
+                },
+              ],
+            },
+            { name: 'reserve.json', type: 'codex', priority: 0 },
+          ],
+        });
+      }
       const response = await base(config);
       const data = response.data as { files?: Array<Record<string, unknown>> };
       return {
