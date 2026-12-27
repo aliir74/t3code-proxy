@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/rune-oai/t3code-proxy/internal/clienterror"
 	. "github.com/rune-oai/t3code-proxy/internal/constant"
+	"github.com/rune-oai/t3code-proxy/internal/httpwire"
 	"github.com/rune-oai/t3code-proxy/internal/interfaces"
 	"github.com/rune-oai/t3code-proxy/internal/registry"
 	"github.com/rune-oai/t3code-proxy/sdk/api/handlers"
@@ -218,9 +219,7 @@ func (h *GeminiAPIHandler) handleStreamGenerateContent(c *gin.Context, modelName
 	}
 	writeKeepAlive := func() bool {
 		commitHeaders()
-		_, _ = c.Writer.Write([]byte(": keep-alive\n\n"))
-		flusher.Flush()
-		return true
+		return handlers.WriteStreamHeartbeat(c.Writer)
 	}
 	var keepAliveC <-chan time.Time
 	stopKeepAlive := func() {}
@@ -286,7 +285,10 @@ func (h *GeminiAPIHandler) handleStreamGenerateContent(c *gin.Context, modelName
 				}
 				// Closed without data
 				commitHeaders()
-				flusher.Flush()
+				if errFlush := httpwire.FlushResponse(c.Writer); errFlush != nil {
+					cliCancel(errFlush)
+					return
+				}
 				cliCancel(nil)
 				return
 			}
@@ -303,13 +305,19 @@ func (h *GeminiAPIHandler) handleStreamGenerateContent(c *gin.Context, modelName
 			} else {
 				_, _ = c.Writer.Write(chunk)
 			}
-			flusher.Flush()
+			if errFlush := httpwire.FlushResponse(c.Writer); errFlush != nil {
+				cliCancel(errFlush)
+				return
+			}
 
 			// Continue
 			h.forwardGeminiStream(c, flusher, alt, func(err error) { cliCancel(err) }, dataChan, errChan)
 			return
 		case <-keepAliveC:
-			writeKeepAlive()
+			if !writeKeepAlive() {
+				cliCancel(context.Canceled)
+				return
+			}
 		}
 	}
 }

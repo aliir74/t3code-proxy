@@ -179,8 +179,11 @@ func (h *GeminiAPIHandler) handleInteractionsStream(c *gin.Context, cliCtx conte
 				waiting = false
 			case <-keepAliveC:
 				commitSSE()
-				_, _ = c.Writer.Write([]byte(": keep-alive\n\n"))
-				flusher.Flush()
+				if !handlers.WriteStreamHeartbeat(c.Writer) {
+					cliCancel(context.Canceled)
+					<-resultChan
+					return
+				}
 			}
 		}
 	}
