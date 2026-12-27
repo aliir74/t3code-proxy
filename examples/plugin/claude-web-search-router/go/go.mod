@@ -1,6 +1,6 @@
 module github.com/rune-oai/t3code-proxy/examples/plugin/claude-web-search-router/go
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/MoeForge/moego v0.1.0-alpha.3

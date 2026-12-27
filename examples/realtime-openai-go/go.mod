@@ -1,6 +1,6 @@
 module github.com/rune-oai/t3code-proxy/examples/realtime-openai-go
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/MoeForge/moego v0.1.0-alpha.1
@@ -13,5 +13,5 @@ require (
 	github.com/tidwall/match v1.1.1 // indirect
 	github.com/tidwall/pretty v1.2.1 // indirect
 	github.com/tidwall/sjson v1.2.5 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 )

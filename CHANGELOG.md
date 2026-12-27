@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-27
+
+### Security
+
+- Updated Go to 1.26.12, Pion DTLS to 3.1.14, and Go networking packages to patched versions.
+  Rebuild with a patched Go toolchain or install the new binaries.
+- Updated Axios in the web panel and Vite, cross-spawn, and semver in the development tools.
+  Run `bun install --frozen-lockfile` in `web/` before starting the demo.
+- Excluded local hub data, quota history, live panel captures, and local environment files
+  from Git and Docker build contexts. Use synthetic identities in test fixtures.
+
 ## [0.2.1] - 2026-12-27
 
 ### Fixed
