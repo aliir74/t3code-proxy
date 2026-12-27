@@ -194,7 +194,7 @@ export function pickSoonestRowId(
 ): string | null {
   let best: QuotaRowInstant | null = null;
   for (const instant of instants) {
-    if (instant.atMs <= nowMs) continue;
+    if (!isUsableMs(instant.atMs) || instant.atMs <= nowMs) continue;
     if (
       best === null ||
       instant.atMs < best.atMs ||
@@ -234,7 +234,7 @@ export function nextRecoveryMs(
 ): number | null {
   let best: number | null = null;
   for (const instant of collectQuotaRowInstants(provider, quota)) {
-    if (instant.atMs <= nowMs) continue;
+    if (!isUsableMs(instant.atMs) || instant.atMs <= nowMs) continue;
     if (best === null || instant.atMs < best) best = instant.atMs;
   }
   return best;

@@ -211,9 +211,13 @@ export function addMonths(ms: number, months: number): number {
 
 /** First monthly reset strictly after `now`. */
 export function rollMonthly(resetsAt: number | null, now: number): number | null {
-  if (resetsAt === null) return null;
+  if (resetsAt === null || !Number.isFinite(resetsAt)) return null;
+  // Anchor every projection to the reported day. February can shorten a
+  // January 31 window without moving the March deadline to the 28th.
   let next = resetsAt;
-  for (let guard = 0; next <= now && guard < 240; guard += 1) next = addMonths(next, 1);
+  for (let months = 1; next <= now && months <= 240; months += 1) {
+    next = addMonths(resetsAt, months);
+  }
   return next > now ? next : null;
 }
 
