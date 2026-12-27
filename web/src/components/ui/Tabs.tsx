@@ -42,6 +42,9 @@ export function Tabs<T extends string>({
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const enabled = items.map((item, index) => (item.disabled ? -1 : index)).filter((i) => i >= 0);
 
+  const selectedIndex = enabled.find((index) => items[index].value === value);
+  const tabStop = selectedIndex ?? enabled[0];
+
   const focusAt = (index: number) => {
     const item = items[index];
     if (!item) return;
@@ -50,7 +53,7 @@ export function Tabs<T extends string>({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const current = items.findIndex((item) => item.value === value);
+    const current = refs.current.findIndex((element) => element === event.target);
     const position = enabled.indexOf(current);
     let next: number | undefined;
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
@@ -79,7 +82,7 @@ export function Tabs<T extends string>({
   return (
     <div className={cls} role="tablist" aria-label={ariaLabel} onKeyDown={handleKeyDown}>
       {items.map((item, index) => {
-        const selected = item.value === value;
+        const selected = index === selectedIndex;
         return (
           <button
             key={item.value}
@@ -90,7 +93,7 @@ export function Tabs<T extends string>({
             role="tab"
             id={idPrefix ? `${idPrefix}-tab-${item.value}` : undefined}
             aria-selected={selected}
-            tabIndex={selected ? 0 : -1}
+            tabIndex={index === tabStop ? 0 : -1}
             disabled={item.disabled}
             className={styles.tab}
             onClick={() => onChange(item.value)}

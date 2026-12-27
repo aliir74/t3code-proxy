@@ -555,3 +555,69 @@
 .errorPanel > :global(.empty-state) {
   border: 0;
 }
+
+.preview {
+  height: min(32dvh, 240px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+
+  &:focus-visible,
+  .errorLogContent:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+
+  .errorLogContent {
+    height: 100%;
+    white-space: pre-wrap;
+  }
+}
+
+.mobileLabel {
+  display: none;
+}
+
+@include mobile {
+  .archive {
+    display: block;
+
+    thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    tbody {
+      display: block;
+    }
+
+    tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-2);
+      padding: var(--space-3);
+
+      + tr {
+        border-top: 1px solid var(--border);
+      }
+
+      td {
+        padding: 0;
+        border: 0;
+        text-align: start;
+      }
+    }
+
+    .mobileLabel {
+      display: inline-block;
+      margin-right: var(--space-2);
+      color: var(--muted-foreground);
+    }
+
+    .rowActions {
+      flex-wrap: wrap;
+    }
+  }
+}

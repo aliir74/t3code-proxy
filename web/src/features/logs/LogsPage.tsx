@@ -39,7 +39,7 @@ import { logsApi, responseDataToText, type ErrorLogFile } from '@/services/api/l
 import { INITIAL_VISIBLE_LINES } from './model/logBuffer';
 import { useLogStream } from './hooks/useLogStream';
 import { copyToClipboard } from '@/utils/clipboard';
-import { getErrorMessage } from '@/utils/helpers';
+import { LogPreview } from './LogPreview';
 import { downloadBlob } from '@/utils/download';
 import {
   createLogParserCache,
@@ -143,14 +143,9 @@ export function LogsPage() {
       const res = await logsApi.fetchErrorLogs();
       if (!requests.errors.isCurrent(request)) return;
       setErrorLogs(Array.isArray(res.files) ? res.files : []);
-    } catch (err: unknown) {
+    } catch {
       if (!requests.errors.isCurrent(request)) return;
-      console.error('Failed to load error logs:', err);
-      setErrorLogs([]);
-      const message = getErrorMessage(err);
-      setErrorLogsError(
-        message ? `${t('logs.error_logs_load_error')}: ${message}` : t('logs.error_logs_load_error')
-      );
+      setErrorLogsError(t('logs.error_logs_load_error'));
     } finally {
       if (requests.errors.isCurrent(request)) setLoadingErrors(false);
     }
@@ -163,13 +158,9 @@ export function LogsPage() {
       if (!requests.session.isCurrent(session)) return;
       downloadBlob({ filename: name, blob: new Blob([response.data], { type: 'text/plain' }) });
       showNotification(t('logs.error_log_download_success'), 'success');
-    } catch (err: unknown) {
+    } catch {
       if (!requests.session.isCurrent(session)) return;
-      const message = getErrorMessage(err);
-      showNotification(
-        `${t('notification.download_failed')}${message ? `: ${message}` : ''}`,
-        'error'
-      );
+      showNotification(t('notification.download_failed'), 'error');
     }
   };
 
@@ -179,31 +170,26 @@ export function LogsPage() {
     dispatchErrorLogViewer({ type: 'open', item });
 
     try {
-      if (item.size && item.size > 2 * 1024 * 1024) throw new Error(t('logs.preview_too_large'));
+      // The original file can be much larger than its redacted summary.
       const response = byRequestId
         ? await logsApi.downloadRequestLogById(byRequestId)
         : await logsApi.downloadErrorLog(item.name);
       if (response.data instanceof Blob && response.data.size > 2 * 1024 * 1024) {
-        throw new Error(t('logs.preview_too_large'));
+        if (requests.viewer.isCurrent(requestId)) {
+          dispatchErrorLogViewer({ type: 'error', message: t('logs.preview_too_large') });
+        }
+        return;
       }
       const text = await responseDataToText(response.data);
       if (!requests.viewer.isCurrent(requestId)) return;
       dispatchErrorLogViewer({ type: 'ready', text });
     } catch (err: unknown) {
       if (!requests.viewer.isCurrent(requestId)) return;
-      const message =
-        byRequestId &&
-        typeof err === 'object' &&
-        err !== null &&
-        'status' in err &&
-        err.status === 404
-          ? `${t('logs.request_log_missing')} ${getErrorMessage(err)}`
-          : getErrorMessage(err);
+      const missing =
+        typeof err === 'object' && err !== null && 'status' in err && err.status === 404;
       dispatchErrorLogViewer({
         type: 'error',
-        message: message
-          ? `${t('logs.error_log_open_failed')}: ${message}`
-          : t('logs.error_log_open_failed'),
+        message: t(missing ? 'logs.request_log_missing' : 'logs.error_log_open_failed'),
       });
     }
   };
@@ -375,13 +361,9 @@ export function LogsPage() {
         blob: new Blob([response.data], { type: 'text/plain' }),
       });
       showNotification(t('logs.request_log_download_success'), 'success');
-    } catch (err: unknown) {
+    } catch {
       if (!requests.session.isCurrent(session)) return;
-      const message = getErrorMessage(err);
-      showNotification(
-        `${t('notification.download_failed')}${message ? `: ${message}` : ''}`,
-        'error'
-      );
+      showNotification(t('notification.download_failed'), 'error');
     } finally {
       if (requests.session.isCurrent(session)) setRequestLogDownloading(false);
     }
@@ -427,6 +409,7 @@ export function LogsPage() {
 
   const sourceSelect = (
     <Select
+      key="log-source"
       className={styles.sourceSelect}
       size="sm"
       fullWidth={false}
@@ -469,7 +452,7 @@ export function LogsPage() {
     <div className={styles.container}>
       <PageHeader title={t('logs.title')} description={t('logs.description')} />
 
-      {activeTab === 'logs' && (
+      {activeTab === 'logs' ? (
         <div
           className={[styles.logCard, fullscreenLogs ? styles.logCardFullscreen : '']
             .filter(Boolean)
@@ -850,7 +833,7 @@ export function LogsPage() {
               />
             ) : showFileLoggingRequired ? (
               fileLoggingOff
-            ) : (
+            ) : error ? null : (
               <EmptyState title={t('logs.empty_title')} description={t('logs.empty_desc')} />
             )}
           </div>
@@ -884,9 +867,7 @@ export function LogsPage() {
             </div>
           </footer>
         </div>
-      )}
-
-      {activeTab === 'errors' && (
+      ) : (
         <div className={styles.errorCard}>
           <Toolbar
             ariaLabel={t('logs.toolbar')}
@@ -922,9 +903,12 @@ export function LogsPage() {
               </div>
             )}
 
-            <div className={styles.errorPanel}>
-              {loadingErrors ? (
+            <div className={styles.errorPanel} aria-busy={loadingErrors}>
+              {loadingErrors && errorLogs.length === 0 ? (
                 <div className={styles.skeleton} aria-busy="true">
+                  <span role="status" className="sr-only">
+                    {t('logs.loading')}
+                  </span>
                   <Skeleton height={36} />
                   <Skeleton height={36} />
                   <Skeleton height={36} />
@@ -937,7 +921,7 @@ export function LogsPage() {
                   />
                 )
               ) : (
-                <Table>
+                <Table className={styles.archive} aria-label={t('logs.source_errors')}>
                   <TableHeader>
                     <TableRow>
                       <TableHead>{t('logs.error_logs_file')}</TableHead>
@@ -953,9 +937,15 @@ export function LogsPage() {
                       <TableRow key={item.name}>
                         <TableCell className={`mono ${styles.fileName}`}>{item.name}</TableCell>
                         <TableCell alignRight>
-                          {item.size ? `${(item.size / 1024).toFixed(1)} KB` : '—'}
+                          <span className={styles.mobileLabel} aria-hidden="true">
+                            {t('logs.error_logs_size')}
+                          </span>
+                          {item.size !== undefined ? `${(item.size / 1024).toFixed(1)} KB` : '—'}
                         </TableCell>
                         <TableCell>
+                          <span className={styles.mobileLabel} aria-hidden="true">
+                            {t('logs.error_logs_modified')}
+                          </span>
                           {item.modified ? formatUnixTimestamp(item.modified) : '—'}
                         </TableCell>
                         <TableCell alignRight>
@@ -963,6 +953,8 @@ export function LogsPage() {
                             <Button
                               variant="secondary"
                               size="sm"
+                              aria-label={t('logs.open_named', { name: item.name })}
+                              aria-haspopup="dialog"
                               onClick={() => {
                                 void openErrorLog(item);
                               }}
@@ -973,6 +965,7 @@ export function LogsPage() {
                             <Button
                               variant="ghost"
                               size="sm"
+                              aria-label={t('logs.download_named', { name: item.name })}
                               onClick={() => downloadErrorLog(item.name)}
                               disabled={disableControls}
                             >
@@ -1027,7 +1020,9 @@ export function LogsPage() {
             <div className={styles.errorLogViewerMeta}>
               <span>
                 {t('logs.error_logs_size')}:{' '}
-                {selectedErrorLog.size ? `${(selectedErrorLog.size / 1024).toFixed(1)} KB` : '—'}
+                {selectedErrorLog.size !== undefined
+                  ? `${(selectedErrorLog.size / 1024).toFixed(1)} KB`
+                  : '—'}
               </span>
               <span>
                 {t('logs.error_logs_modified')}:{' '}
@@ -1035,18 +1030,14 @@ export function LogsPage() {
               </span>
             </div>
           )}
-          {errorLogViewer.status === 'error' && (
-            <div className="error-box">{errorLogViewer.message}</div>
-          )}
-          {errorLogViewer.status === 'loading' && <Skeleton height={240} />}
-          {errorLogViewer.status === 'ready' &&
-            (errorLogViewer.text ? (
-              <pre className={styles.errorLogContent} spellCheck={false}>
-                {errorLogViewer.text}
-              </pre>
-            ) : (
-              <div className="hint">{t('logs.error_log_empty_content')}</div>
-            ))}
+          <LogPreview
+            state={errorLogViewer}
+            onRetry={() => {
+              if (errorLogViewer.status === 'error') {
+                void openErrorLog(errorLogViewer.item, viewerRequestId ?? undefined);
+              }
+            }}
+          />
         </div>
       </Modal>
     </div>

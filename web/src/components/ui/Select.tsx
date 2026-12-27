@@ -265,6 +265,7 @@ export function Select({
               id={`${selectId}-option-${index}`}
               type="button"
               role="option"
+              tabIndex={-1}
               aria-selected={active}
               className={`${styles.option} ${active ? styles.optionActive : ''} ${highlighted ? styles.optionHighlighted : ''}`.trim()}
               onMouseEnter={() => setHighlightedIndex(index)}
@@ -291,6 +292,7 @@ export function Select({
           className={`${styles.trigger} ${size === 'sm' ? styles.triggerSm : ''}`.trim()}
           onClick={disabled ? undefined : () => setOpen((prev) => !prev)}
           onKeyDown={handleKeyDown}
+          role="combobox"
           aria-haspopup="listbox"
           aria-expanded={isOpen}
           aria-controls={isOpen ? listboxId : undefined}

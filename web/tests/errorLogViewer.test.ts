@@ -103,6 +103,6 @@ test('viewer UI derives controls and content from a single discriminated state',
   expect(source).toContain(
     "disabled={errorLogViewer.status === 'closed' || errorLogViewer.status === 'loading'}"
   );
-  expect(source).toContain("errorLogViewer.status === 'ready'");
+  expect(source).toContain('state={errorLogViewer}');
   expect(source).toContain("errorLogViewer.status === 'error'");
 });
