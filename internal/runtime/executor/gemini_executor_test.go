@@ -1615,7 +1615,8 @@ func TestGeminiExecutorClaudeMalformedFunctionCallCancelAfterErrorPreservesUsage
 		usage.RegisterNamedPlugin(t.Name(), malformedFunctionCallUsageNoop{})
 	})
 
-	manager := cliproxyauth.NewManager(nil, nil, nil)
+	recorded := make(resultSignal, 4)
+	manager := cliproxyauth.NewManager(nil, nil, recorded)
 	manager.RegisterExecutor(exec)
 	if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
 		t.Fatalf("Register() error = %v", errRegister)
@@ -1647,6 +1648,7 @@ func TestGeminiExecutorClaudeMalformedFunctionCallCancelAfterErrorPreservesUsage
 		}
 	}
 	assertMalformedFunctionCallFailedUsage(t, capture.records)
+	recorded.wait(t)
 	updated, okAuth := manager.GetByID(auth.ID)
 	if !okAuth || updated.ModelStates["gemini-4-argon"] == nil || updated.ModelStates["gemini-4-argon"].LastError == nil {
 		t.Fatalf("expected conductor to record failure on model state after client cancel on error event, got %+v", updated)

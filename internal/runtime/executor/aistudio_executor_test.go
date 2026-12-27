@@ -693,6 +693,15 @@ func (resultSignal) OnAuthRegistered(context.Context, *cliproxyauth.Auth) {}
 func (resultSignal) OnAuthUpdated(context.Context, *cliproxyauth.Auth)    {}
 func (s resultSignal) OnResult(context.Context, cliproxyauth.Result)      { s <- struct{}{} }
 
+func (s resultSignal) wait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-s:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the conductor recorded no result after the client canceled on the error event")
+	}
+}
+
 func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure(t *testing.T) {
 	malformedBody := `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"MALFORMED_FUNCTION_CALL"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":10,"thoughtsTokenCount":313,"totalTokenCount":443},"modelVersion":"gemini-4-argon"}`
 	for _, mode := range []string{"stream_end", "http_resp"} {
@@ -809,11 +818,7 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 			}
 			assertMalformedFunctionCallFailedUsage(t, capture.records)
 			// The canceled stream closes at once, and the failure is recorded when the executor reports it.
-			select {
-			case <-recorded:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the conductor recorded no result after the client canceled on the error event")
-			}
+			recorded.wait(t)
 			updated, okAuth := manager.GetByID(auth.ID)
 			if !okAuth || updated.ModelStates["gemini-4-argon"] == nil || updated.ModelStates["gemini-4-argon"].LastError == nil {
 				t.Fatalf("expected conductor to record failure on model state after client cancel on error event, got %+v", updated)
