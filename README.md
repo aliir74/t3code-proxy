@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banner-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/brand/banner-light.svg">
-    <img alt="t3code-proxy" src="assets/brand/banner-light.svg" width="480">
+    <img alt="t3code-proxy" src="assets/brand/banner-light.svg" width="374">
   </picture>
 </p>
 
@@ -12,18 +12,28 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
 </p>
 
-**t3code-proxy is a self-hosted proxy for T3 Code.** Manage multiple accounts from the same
-provider on one machine. See how much quota each account has left, when it resets, and how
-long the pool could last at your current pace.
+<p align="center">
+  <strong>t3code-proxy is a self-hosted proxy for T3 Code.</strong><br>
+  Manage multiple accounts from the same provider on one machine.<br>
+  See how much quota is left, when it resets, and how long it could last at your current pace.
+</p>
 
-[Try the demo](#try-the-panel-with-sample-data) · [Install](#install-the-hub) ·
-[Connect T3 Code](docs/t3code.md) · [Give feedback](https://github.com/rune-gh/t3code-proxy/issues/new?template=feedback.yml) ·
-[Contribute](CONTRIBUTING.md)
+<p align="center">
+  <a href="#try-the-panel-with-sample-data">Try the demo</a> ·
+  <a href="#install-the-hub">Install</a> ·
+  <a href="docs/t3code.md">Connect T3 Code</a> ·
+  <a href="https://github.com/rune-gh/t3code-proxy/issues/new?template=feedback.yml">Give feedback</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
 
-![Overview charts with sample Claude and Codex accounts. Solid lines show recorded quota and dashed lines show forecasts.](docs/assets/overview.png)
+<p align="center">
+  <img src="docs/assets/overview.png" alt="Overview charts with sample Claude and Codex accounts. Solid lines show recorded quota and dashed lines show forecasts.">
+</p>
 
-*Sample data. Each account on the largest plan counts as 100%. Smaller plans contribute
-in proportion to their configured weight. A pool of three equal accounts holds 300%.*
+<p align="center">
+  <em>Sample data. Each account on the largest plan counts as 100%. Smaller plans contribute
+  in proportion to their configured weight. A pool of three equal accounts holds 300%.</em>
+</p>
 
 ## How it works with T3 Code
 
