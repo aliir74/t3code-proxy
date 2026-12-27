@@ -305,8 +305,13 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
 			return
 		}
+		siwcURL, errSIWCTarget := h.managementCallbackURL("/v8/management/oauth/callback")
+		if errSIWCTarget != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
+			return
+		}
 		var errStart error
-		if forwarder, errStart = startCallbackForwarder(codexCallbackPort, "codex", targetURL); errStart != nil {
+		if forwarder, errStart = startCallbackForwarderWithTarget(codexCallbackPort, "codex", h.codexCallbackTarget(targetURL, siwcURL)); errStart != nil {
 			log.WithError(errStart).Error("failed to start codex callback forwarder")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
 			return
@@ -1907,7 +1912,7 @@ var errPluginRollbackSuperseded = errors.New("plugin login rollback superseded")
 
 func (h *Handler) restoreOverwrittenPluginRecord(ctx context.Context, rb savedPluginRecordRollback, diskPath string) {
 	if diskPath != "" && len(rb.prevDiskBytes) > 0 {
-		if errWrite := os.WriteFile(diskPath, rb.prevDiskBytes, 0o600); errWrite != nil {
+		if errWrite := replaceAuthFile(diskPath, rb.prevDiskBytes); errWrite != nil {
 			log.WithError(errWrite).WithField("path", diskPath).Warn("failed to restore overwritten plugin auth token")
 		}
 	}

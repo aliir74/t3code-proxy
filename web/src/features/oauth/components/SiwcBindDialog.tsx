@@ -181,7 +181,7 @@ export function SiwcBindDialog({ open, onClose, onViewAuthFiles }: SiwcBindDialo
   const submit = async () => {
     const attempt = attemptRef.current;
     if (!session || !attempt?.isCurrent() || phase !== 'wait' || submitting) return;
-    if (!isSiwcCallbackValid(callback, session.state)) {
+    if (!isSiwcCallbackValid(callback, session.state, session.url)) {
       setFeedback('invalid_callback');
       return;
     }

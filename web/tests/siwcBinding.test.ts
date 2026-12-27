@@ -78,6 +78,23 @@ describe('SIWC binding', () => {
     expect(isSiwcCallbackValid(callback, '')).toBe(false);
   });
 
+  test('only a reauthorization can reuse the previously issued client ID', () => {
+    const initial = 'https://auth.example/authorize?client_id=dynamic_agent_client';
+    const reauth = 'https://auth.example/authorize?client_id=issued';
+    const withoutId = callback.replace('&client_id=dynamic', '');
+    const withId = (id: string) => withoutId + '&client_id=' + id;
+    expect(isSiwcCallbackValid(withoutId, 'session', initial)).toBe(false);
+    expect(isSiwcCallbackValid(withId('dynamic_agent_client'), 'session', initial)).toBe(false);
+    expect(isSiwcCallbackValid(withId('issued'), 'session', initial)).toBe(true);
+    expect(isSiwcCallbackValid(withoutId, 'session', reauth)).toBe(true);
+    expect(isSiwcCallbackValid(withId('issued'), 'session', reauth)).toBe(true);
+    expect(isSiwcCallbackValid(withId('different'), 'session', reauth)).toBe(false);
+    expect(isSiwcCallbackValid(withoutId, 'other', reauth)).toBe(false);
+    expect(isSiwcCallbackValid(withoutId.replace('code=secret&', ''), 'session', reauth)).toBe(
+      false
+    );
+  });
+
   test('starts only the binding endpoint and forwards callback unchanged', async () => {
     const original = apiClient.post;
     const calls: unknown[][] = [];

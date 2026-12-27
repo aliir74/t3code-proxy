@@ -23,19 +23,25 @@ export function getSiwcBindingStatus(file: AuthFileItem): SiwcBindingStatus {
 }
 
 /** Validate the fixed redirect URI without rewriting the pasted callback. */
-export function isSiwcCallbackValid(value: string, state: string): boolean {
+export function isSiwcCallbackValid(value: string, state: string, authUrl?: string): boolean {
   try {
     const raw = value.trim();
     const url = new URL(raw);
     const params = url.searchParams;
     const get = (key: string) => params.get(key)?.trim();
+    const registration = authUrl ? new URL(authUrl).searchParams.get('client_id')?.trim() : '';
+    const clientId = get('client_id');
+    const hasIssuedId =
+      registration && registration !== 'dynamic_agent_client'
+        ? !clientId || clientId === registration
+        : clientId && clientId !== 'dynamic_agent_client';
     return Boolean(
       state &&
       raw.split('?')[0] === 'http://127.0.0.1:1455/auth/callback' &&
       !url.hash &&
       ['state', 'code', 'client_id', 'error'].every((key) => params.getAll(key).length <= 1) &&
       get('state') === state &&
-      (get('error') || (get('code') && get('client_id')))
+      (get('error') || (get('code') && hasIssuedId))
     );
   } catch {
     return false;

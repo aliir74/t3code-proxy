@@ -305,14 +305,19 @@ Content-Type: application/json
 {"provider":"codex","redirect_url":"http://127.0.0.1:1455/auth/callback?state=<state>&code=<code>&client_id=<issued-client-id>"}
 ```
 
-The v8 callback also accepts `state`, `code`, and `client_id` directly as POST JSON
-fields or GET query parameters. SIWC requires the **issued** `client_id` from the
-callback; the authorization URL's `dynamic_agent_client` is not a substitute.
-Error callbacks can supply `error` instead of `code` and `client_id`. Conflicting
-parameters are rejected. The target, PKCE verifier, device ID, and redirect URI
-are retained on the server and cannot be changed by a callback. Callback values
-are handed directly to the SIWC session rather than written to legacy callback
-files. Neither callbacks nor status responses return tokens.
+The v8 callback also accepts `state`, `code`, and `client_id` as POST JSON fields
+or GET query parameters.
+
+- On the first sign-in, send the `client_id` issued in the callback. The server
+  rejects the registration placeholder `dynamic_agent_client`.
+- When the credential already has an issued `siwc.client_id`, the server reuses it.
+  The callback can omit `client_id` or return the same value. A different value
+  returns `400` before the server exchanges the code.
+- On failure, send `error` in place of `code` and `client_id`.
+
+The server rejects conflicting parameters. It retains the target, PKCE verifier,
+device ID, and redirect URI for the session. It delivers callback values directly
+to the SIWC session. Callback and status responses never return tokens.
 
 Poll `GET /oauth/status?state=<state>` until `ok` or `error`. `wait` means binding
 has not completed, including while tokens are being exchanged. Success means the

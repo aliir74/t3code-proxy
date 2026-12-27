@@ -40,6 +40,10 @@ func (s *testSIWCOAuth) GenerateSIWCAuthURL(state, nonce, deviceID, redirect str
 	return codex.NewCodexAuth(nil).GenerateSIWCAuthURL(state, nonce, deviceID, redirect, pkce)
 }
 
+func (s *testSIWCOAuth) GenerateSIWCReauthURL(clientID, state, nonce, deviceID, redirect string, pkce *codex.PKCECodes) (string, error) {
+	return codex.NewCodexAuth(nil).GenerateSIWCReauthURL(clientID, state, nonce, deviceID, redirect, pkce)
+}
+
 func (s *testSIWCOAuth) ExchangeSIWCCodeForTokens(ctx context.Context, code, clientID, redirect, deviceID string, pkce *codex.PKCECodes) (*codex.CodexSIWCTokenData, error) {
 	s.calls.Add(1)
 	s.inputs <- siwcExchangeInput{code, clientID, redirect, deviceID, pkce}
@@ -159,13 +163,20 @@ func (f *siwcFixture) start(t *testing.T) (string, *siwcBindSession) {
 	if errURL != nil {
 		t.Fatal(errURL)
 	}
-	q := u.Query()
-	if q.Get("client_id") != codex.SIWCDynamicClientID || q.Get("redirect_uri") != codex.SIWCRedirectURI || q.Get("nonce") == "" || q.Get("code_challenge") == "" {
-		t.Fatal("missing SIWC authorization parameters")
-	}
 	session, ok := f.store.Get(response.State)
 	if !ok || session.SIWC == nil {
 		t.Fatal("missing SIWC session")
+	}
+	q := u.Query()
+	if session.SIWC.savedClientID != "" {
+		if q.Get("client_id") != session.SIWC.savedClientID || q.Has("agent_name_hint") {
+			t.Fatal("reauthorization must reuse the saved client ID and omit the agent hint")
+		}
+	} else if q.Get("client_id") != codex.SIWCDynamicClientID || q.Get("agent_name_hint") == "" {
+		t.Fatal("initial SIWC authorization URL missing dynamic registration parameters")
+	}
+	if q.Get("redirect_uri") != codex.SIWCRedirectURI || q.Get("nonce") == "" || q.Get("code_challenge") == "" {
+		t.Fatal("missing SIWC authorization parameters")
 	}
 	if strings.Contains(w.Body.String(), session.SIWC.pkce.CodeVerifier) {
 		t.Fatal("PKCE verifier exposed")
@@ -240,11 +251,82 @@ func TestSIWCBindCallbackFormsAndSummary(t *testing.T) {
 	}
 }
 
+func TestCodexForwarderRecognizesOnlyOwnedSIWCStates(t *testing.T) {
+	f := setupSIWCFlow(t, false)
+	state, _ := f.start(t)
+	const regular, siwc = "/codex/callback", "/v8/management/oauth/callback"
+	resolve := f.h.codexCallbackTarget(regular, siwc)
+	callback := httptest.NewRequest(http.MethodGet, siwcCallbackURL(state), nil)
+	if resolve(callback) != siwc {
+		t.Fatal("SIWC binding was sent to the ordinary Codex callback")
+	}
+	if (&Handler{}).codexCallbackTarget(regular, siwc)(callback) != regular {
+		t.Fatal("forwarded a binding owned by another handler")
+	}
+	RegisterOAuthSession("regular", "codex")
+	if resolve(httptest.NewRequest(http.MethodGet, siwcCallbackURL("regular"), nil)) != regular {
+		t.Fatal("ordinary Codex callback was sent to the SIWC endpoint")
+	}
+}
+
+func TestSIWCRebindUsesSavedRegistration(t *testing.T) {
+	for _, callbackID := range []string{"", "issued"} {
+		t.Run("id="+callbackID, func(t *testing.T) {
+			f := setupSIWCFlow(t, false)
+			metadata := f.auth.Clone().Metadata
+			metadata["siwc"] = map[string]any{"client_id": "issued"}
+			if errWrite := codex.WriteJSONFileAtomic(f.path, metadata); errWrite != nil {
+				t.Fatal(errWrite)
+			}
+			state, flow := f.start(t)
+			if flow.savedClientID != "issued" {
+				t.Fatal("missing registration from the credential on disk")
+			}
+			bad := siwcRequest(t, f.router, http.MethodPost, "/callback", map[string]any{
+				"state": state, "code": "code", "client_id": "other",
+			})
+			if bad.Code != http.StatusBadRequest || f.service.calls.Load() != 0 || !f.store.IsPending(state, "codex") {
+				t.Fatal("mismatched client ID consumed the session")
+			}
+			query := url.Values{"state": {state}, "code": {"code"}}
+			if callbackID != "" {
+				query.Set("client_id", callbackID)
+			}
+			w := siwcRequest(t, f.router, http.MethodPost, "/callback", map[string]any{
+				"redirect_url": codex.SIWCRedirectURI + "?" + query.Encode(),
+			})
+			if w.Code != http.StatusOK {
+				t.Fatalf("reauthorization status = %d", w.Code)
+			}
+			waitSIWCExchange(t, flow)
+			if input := <-f.service.inputs; input.clientID != "issued" || performOAuthStatusRequest(t, f.router, state).Status != "ok" {
+				t.Fatal("reauthorization did not finish with the saved client ID")
+			}
+		})
+	}
+}
+
+func TestSIWCRebindRejectsInvalidRegistration(t *testing.T) {
+	for _, id := range []any{codex.SIWCDynamicClientID, 1} {
+		f := setupSIWCFlow(t, false)
+		metadata := f.auth.Clone().Metadata
+		metadata["siwc"] = map[string]any{"client_id": id}
+		if errWrite := codex.WriteJSONFileAtomic(f.path, metadata); errWrite != nil {
+			t.Fatal(errWrite)
+		}
+		w := siwcRequest(t, f.router, http.MethodPost, "/bind", map[string]any{"name": f.auth.FileName})
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("invalid saved registration status = %d", w.Code)
+		}
+	}
+}
+
 func TestSIWCBindRejectsInvalidCallbacksWithoutExchange(t *testing.T) {
 	f := setupSIWCFlow(t, false)
 	state, _ := f.start(t)
 	cases := []map[string]any{
 		{"state": state, "code": "code"},
+		{"state": state, "code": "code", "client_id": codex.SIWCDynamicClientID},
 		{"state": state, "client_id": "client"},
 		{"state": state, "code": "code", "client_id": "client", "provider": "claude"},
 		{"state": state, "redirect_url": siwcCallbackURL("other-state")},

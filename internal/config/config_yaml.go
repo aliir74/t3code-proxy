@@ -433,6 +433,30 @@ func hasNonEmptySensitiveWordsReplace(node *yaml.Node) bool {
 	return false
 }
 
+// Explicit false differs from an absent pointer. Match the containing
+// section for names also used by ordinary booleans or arbitrary payloads.
+func isBoolOverride(parent []string, key string) bool {
+	switch key {
+	case "cache-user-id", "disable-cooling", "support-prompt-cache-key":
+		return true
+	case "websocket-compression", "upstream-request-compression":
+		return len(parent) == 1 && parent[0] == "codex"
+	case "session-affinity-subagents":
+		return len(parent) == 1 && parent[0] == "routing"
+	case "disable-codex-cloaking":
+		return len(parent) == 1 && parent[0] == "codex-api-key"
+	case "interactions":
+		return len(parent) == 1 && parent[0] == "vertex-api-key"
+	case "openapi":
+		if len(parent) == 1 {
+			return parent[0] == "vertex-api-key"
+		}
+		return len(parent) == 2 && ((parent[0] == "vertex-api-key" && parent[1] == "models") ||
+			parent[0] == "oauth-model-alias" || parent[0] == "oauth-settings")
+	}
+	return false
+}
+
 func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 	if isPluginConfigsSubtreePath(path) || isSensitiveWordsReplaceEntryPath(path) || isSensitivePatternsReplaceEntryPath(path) {
 		return false
@@ -467,25 +491,21 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		return false
 	}
 
-	// Pointer-backed booleans (such as cache-user-id and disable-cooling): explicit false is meaningful and must be preserved.
-	if len(path) > 0 && (path[len(path)-1] == "cache-user-id" || path[len(path)-1] == "disable-cooling" || path[len(path)-1] == "support-prompt-cache-key") && node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!bool" {
+	if n := len(path); n > 0 && node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!bool" && isBoolOverride(path[:n-1], path[n-1]) {
 		return false
 	}
 
-	// A parent mapping carrying an explicit session-date-pin-days value must
-	// survive the zero-value check below, or the new key is never written.
+	// Keep a new section even when it contains only an explicit zero or false.
 	if node != nil && node.Kind == yaml.MappingNode {
-		if pinIdx := findMapKeyIndex(node, "session-date-pin-days"); pinIdx >= 0 {
-			return false
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			key, value := node.Content[i], node.Content[i+1]
+			if key == nil || value == nil {
+				continue
+			}
+			if key.Value == "session-date-pin-days" || (value.Tag == "!!bool" && isBoolOverride(path, key.Value)) {
+				return false
+			}
 		}
-	}
-
-	// Request compression is on unless the config says false, alone or inside a new parent mapping.
-	if len(path) > 0 && path[len(path)-1] == "upstream-request-compression" {
-		return false
-	}
-	if node != nil && node.Kind == yaml.MappingNode && findMapKeyIndex(node, "upstream-request-compression") >= 0 {
-		return false
 	}
 
 	// First check if it's a zero value

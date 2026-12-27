@@ -19,6 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/rune-oai/t3code-proxy/internal/auth/codex"
 	"github.com/rune-oai/t3code-proxy/internal/clienterror"
+	"github.com/rune-oai/t3code-proxy/internal/misc"
 	"github.com/rune-oai/t3code-proxy/internal/util"
 	"github.com/rune-oai/t3code-proxy/internal/watcher/synthesizer"
 	coreauth "github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
@@ -307,10 +308,52 @@ func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) e
 func (h *Handler) writeAuthFileBytes(dst string, data []byte, auth *coreauth.Auth) error {
 	if h.shouldLockCodexAuthFile(auth) {
 		return codex.WithFileLock(dst, func() error {
-			return os.WriteFile(dst, data, 0o600)
+			return replaceAuthFile(dst, data)
 		})
 	}
-	return os.WriteFile(dst, data, 0o600)
+	return replaceAuthFile(dst, data)
+}
+
+// replaceAuthFile preserves links when replacing a credential, including when
+// a rollback must recreate the final target. Resolve each directory before
+// joining its basename so that a link containing "alias/.." follows alias.
+func replaceAuthFile(path string, data []byte) error {
+	for depth := 0; depth < 40; depth++ {
+		dir, name := filepath.Split(path)
+		if name == "" || name == "." || name == ".." {
+			return fmt.Errorf("invalid auth file path")
+		}
+		if dir == "" {
+			dir = "."
+		}
+		parent, errResolve := filepath.EvalSymlinks(dir)
+		if errResolve != nil {
+			return errResolve
+		}
+		target := filepath.Join(parent, name)
+		info, errStat := os.Lstat(target)
+		if errStat != nil && !os.IsNotExist(errStat) {
+			return errStat
+		}
+		if info == nil || info.Mode().IsRegular() {
+			return misc.WriteFileAtomic(target, data, 0o600)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return fmt.Errorf("auth file is not a regular file")
+		}
+		link, errLink := os.Readlink(target)
+		if errLink != nil {
+			return errLink
+		}
+		if link == "" {
+			return fmt.Errorf("empty auth file link")
+		}
+		path = link
+		if !filepath.IsAbs(link) && filepath.VolumeName(link) == "" && !os.IsPathSeparator(link[0]) {
+			path = parent + string(os.PathSeparator) + link
+		}
+	}
+	return fmt.Errorf("too many symbolic links resolving auth file")
 }
 
 func (h *Handler) shouldLockCodexAuthFile(auth *coreauth.Auth) bool {

@@ -47,6 +47,22 @@ func isWebUIRequest(c *gin.Context) bool {
 }
 
 func startCallbackForwarder(port int, provider, targetBase string) (*callbackForwarder, error) {
+	return startCallbackForwarderWithTarget(port, provider, func(*http.Request) string { return targetBase })
+}
+
+// A regular Codex sign-in and an SIWC binding can share port 1455.
+// Only the handler that started an SIWC session may forward its callback.
+func (h *Handler) codexCallbackTarget(regular, siwc string) func(*http.Request) string {
+	return func(r *http.Request) string {
+		state := strings.TrimSpace(r.URL.Query().Get("state"))
+		if session, ok := oauthSessions.Get(state); ok && session.SIWC != nil && session.SIWC.owner == h {
+			return siwc
+		}
+		return regular
+	}
+}
+
+func startCallbackForwarderWithTarget(port int, provider string, resolve func(*http.Request) string) (*callbackForwarder, error) {
 	callbackForwardersMu.Lock()
 	prev := callbackForwarders[port]
 	if prev != nil {
@@ -65,7 +81,7 @@ func startCallbackForwarder(port int, provider, targetBase string) (*callbackFor
 	}
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		target := targetBase
+		target := resolve(r)
 		if raw := r.URL.RawQuery; raw != "" {
 			if strings.Contains(target, "?") {
 				target = target + "&" + raw

@@ -20,6 +20,7 @@ import (
 	xaiauth "github.com/rune-oai/t3code-proxy/internal/auth/xai"
 	"github.com/rune-oai/t3code-proxy/internal/clienterror"
 	"github.com/rune-oai/t3code-proxy/internal/credentialweight"
+	"github.com/rune-oai/t3code-proxy/internal/misc"
 	"github.com/rune-oai/t3code-proxy/internal/watcher/synthesizer"
 	sdkAuth "github.com/rune-oai/t3code-proxy/sdk/auth"
 	coreauth "github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
@@ -215,7 +216,11 @@ func setSourceAuthFileDisabled(path string, disabled bool) error {
 	if path == "" {
 		return fmt.Errorf("source auth path is empty")
 	}
-	data, errRead := os.ReadFile(path)
+	target, errResolve := filepath.EvalSymlinks(path)
+	if errResolve != nil {
+		return errResolve
+	}
+	data, errRead := os.ReadFile(target)
 	if errRead != nil {
 		return errRead
 	}
@@ -234,10 +239,7 @@ func setSourceAuthFileDisabled(path string, disabled bool) error {
 	if errMarshal != nil {
 		return fmt.Errorf("marshal auth file: %w", errMarshal)
 	}
-	if errWrite := os.WriteFile(path, raw, 0o600); errWrite != nil {
-		return errWrite
-	}
-	return nil
+	return misc.WriteFileAtomic(target, raw, 0o600)
 }
 
 func applyAuthDisabledState(auth *coreauth.Auth, disabled bool) {
