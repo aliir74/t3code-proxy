@@ -1,0 +1,32 @@
+name: Setup and dashboard feedback
+description: Tell us what was clear, confusing, or missing when you tried the hub.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is public. Use sample data. Leave out credentials, account names, private URLs, prompts, and raw logs.
+        Report security issues [privately](https://github.com/rune-gh/t3code-proxy/security/advisories/new).
+  - type: dropdown
+    id: area
+    attributes:
+      label: What did you try?
+      options:
+        - Sample dashboard
+        - Installation or upgrade
+        - T3 Code connection
+        - Quota charts and forecasts
+        - Account routing
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: experience
+    attributes:
+      label: What worked and where did you get stuck?
+      description: Include the step, what you expected, and what you saw. Mention your OS and client version if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: improvement
+    attributes:
+      label: What would you change first?

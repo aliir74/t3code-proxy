@@ -5,6 +5,8 @@ and T3 Code environments that reach the hub over Tailscale.
 
 ## Run a hub
 
+- [Provider terms and data handling](provider-terms.md) explains what to check before connecting a provider.
+
 - [Setup guide](setup.md): pick the hub machine, install, sign accounts in, publish it over
   Tailscale and point Claude Code and Codex at it.
 - [Providers](providers.md) covers all subscription logins, API-key providers, Google AI Studio/Vertex
@@ -41,3 +43,5 @@ and T3 Code environments that reach the hub over Tailscale.
 
 - [Development](development.md): repository layout, Makefile targets, web panel loop, releases.
 - [Contributing](../CONTRIBUTING.md)
+
+- [Upstream review for v0.2.0](upstream-review.md) records the comparison range, fixes, and remaining differences.

@@ -16,19 +16,17 @@ for the ordered SSH checklist.
 
 ## Before you start: risks and rules
 
-Using subscriptions through a hub may violate the providers' terms of service, and accounts can be
-suspended or banned. Decide whether you accept that before you continue. Two rules apply:
-
-1. Never serve other people's traffic with your subscriptions.
-2. Use Claude subscription models only through Claude Code.
+Check [provider terms and data handling](provider-terms.md) before connecting an account.
+Use an API key intended for this integration. Only connect a subscription if the provider
+explicitly permits the setup, including account routing and quota polling. Keep the hub private.
 
 ## 1. Pick the hub machine
 
 The hub must:
 
 - stay on all the time. If it sleeps, every client pointed at it stops working;
-- sit at home on a residential connection. Do not use a VPS or a cloud server, and do not run it
-  behind a VPN. Providers treat sign-ins from datacenter addresses with suspicion;
+- run on a machine you control, with private access from your other devices.
+  A home network or VPN does not change provider permissions.
 - run Linux, macOS or Windows. An old desktop or a small home server is enough; the hub does no
   inference.
 
@@ -57,7 +55,7 @@ Options, from `sh install.sh --help`:
 
 | Option | Effect |
 | --- | --- |
-| `--version <x>` | Install a specific release, for example `0.1.0`. Default: the latest. |
+| `--version <x>` | Install a specific release, for example `0.2.0`. Default: the latest. |
 | `--dir <dir>` | Install directory. Default: `~/.local/share/t3code-proxy`. |
 | `--bin-dir <dir>` | Where the command is linked. Default: `~/.local/bin`. |
 | `--archive <file>` | Install from a local release archive. |
@@ -68,7 +66,7 @@ Options, from `sh install.sh --help`:
 To pass options through the pipe, use `sh -s --`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/rune-gh/t3code-proxy/main/scripts/install.sh | sh -s -- --version 0.1.0
+curl -fsSL https://raw.githubusercontent.com/rune-gh/t3code-proxy/main/scripts/install.sh | sh -s -- --version 0.2.0
 ```
 
 ### Windows
@@ -83,7 +81,7 @@ This installs to `%LOCALAPPDATA%\t3code-proxy`, adds that directory to your user
 `config.yaml` the same way as on Linux (with `logging-to-file: true`, because a Scheduled Task has
 no console), and registers a Scheduled Task named `t3code-proxy`. Run it from an elevated
 PowerShell if you also want the task to start at boot, not only at logon. Download the script
-first to pass options: `.\install.ps1 -Version 0.1.0`, `-Dir`, `-Archive`, `-NoService`,
+first to pass options: `.\install.ps1 -Version 0.2.0`, `-Dir`, `-Archive`, `-NoService`,
 `-DryRun`, `-Uninstall`.
 
 ### Docker
@@ -118,7 +116,13 @@ make web
 make build
 ```
 
-This produces `bin/t3code-proxy` with the panel embedded.
+This produces `bin/t3code-proxy` with the panel embedded. For a first run, copy
+`config.hub.example.yaml` to a private `config.yaml`. Restrict access to your user.
+Replace both placeholders with different random secrets and save them before starting the hub.
+
+```sh
+./bin/t3code-proxy -config ./config.yaml
+```
 
 ## 3. Review the config
 
@@ -223,54 +227,27 @@ Set the machine never to sleep on AC power:
 powercfg /change standby-timeout-ac 0
 ```
 
-## 5. Sign your accounts in
+## 5. Connect a provider
 
-Run the logins on the hub, not on your laptop, so the tokens are issued to the hub's connection.
-Pass the same config the service uses so the accounts land in the right directory. The running
-hub picks up new account files without a restart.
+Open **Providers** in the panel at `http://127.0.0.1:8317/management.html`. Add a provider API
+key that permits proxy use. You can also edit the same config file the service uses. For example,
+to connect an Anthropic API account, add the following top-level section and replace the placeholder.
 
-```sh
-CONFIG=~/.local/share/t3code-proxy/config.yaml
-t3code-proxy -config "$CONFIG" -codex-device-login   # device code; works on a headless hub
-t3code-proxy -config "$CONFIG" -codex-login          # browser flow, callback on port 1455
-t3code-proxy -config "$CONFIG" -claude-login         # browser flow, callback on port 54545
+```yaml
+api-keys:
+  claude:
+    - name: personal
+      keys:
+        - api-key: "<Anthropic Console API key>"
 ```
 
-On Windows the config is `%LOCALAPPDATA%\t3code-proxy\config.yaml`. With Docker, run the login
-inside the container:
+The provider bills API usage separately from a consumer subscription. Keep the provider key on
+the hub. Clients use a separate key from `access.api-keys`. See [API-key providers](providers.md#api-key-providers-and-custom-upstreams)
+for other upstreams, including local servers.
 
-```sh
-docker compose exec t3code-proxy t3code-proxy -config /data/config.yaml -claude-login -no-browser
-```
-
-Repeat each login once per account. Each OAuth login ends in a browser where you sign in to that
-account.
-
-For Antigravity, Kimi.com, Kimi.ai, xAI, Devin and Meta, follow
-[subscription logins](providers.md#subscription-logins). That page gives each callback or device
-flow and the matching client settings. API keys and Vertex imports are covered there too.
-
-### Headless hub: tunnel the callback
-
-The Claude login redirects your browser to `http://localhost:54545/callback` on the machine
-running the login. When the hub has no browser, forward that port from your laptop first:
-
-```sh
-ssh -L 54545:localhost:54545 <user>@<hub>
-```
-
-In that SSH session, start the login with `-no-browser`. It prints the URL and tunnel instructions
-instead of opening a browser:
-
-```sh
-t3code-proxy -config ~/.local/share/t3code-proxy/config.yaml -claude-login -no-browser
-```
-
-Open the URL on your laptop and finish the sign-in. The Codex browser login works the same way on
-port 1455 (`ssh -L 1455:localhost:1455 <user>@<hub>`); the device login needs no tunnel.
-
-New accounts are stored as JSON files in `~/.t3code-proxy` (or `~/.cli-proxy-api` if only that
-older directory exists), unless `oauth.auth-dir` says otherwise. Never share or commit them.
+For [permitted subscription logins](providers.md#subscription-logins), check the terms for
+each account first. The hub stores these accounts as JSON files in `~/.t3code-proxy` or
+the existing `~/.cli-proxy-api` directory unless you set `oauth.auth-dir`. Keep those files private.
 
 ## 6. Publish the hub with Tailscale
 
@@ -352,7 +329,7 @@ a check fails. Its flags are `-config <path>`, `-auth-dir <path>`, `-port <n>`, 
 From another machine on the tailnet:
 
 ```sh
-curl -s https://<hub>.<tailnet>.ts.net:8317/v1/models -H "Authorization: Bearer <access key>" | head -c 300
+curl -s "https://<hub>.<tailnet>.ts.net:8317/v1/models" -H "Authorization: Bearer <access key>" | head -c 300
 ```
 
 You should see the start of a JSON model list. Then open

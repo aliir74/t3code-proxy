@@ -13,10 +13,8 @@ pairing and Windows plus WSL 2.
 
 - Establish the machine, OS, SSH user, hub URL and which projects should run here. Confirm which
   accounts and clients the user authorized you to configure.
-- Disclose that subscription proxying may violate provider terms and can lead to suspension or
-  a ban. Stop if the user does not accept that risk.
-- Keep Theo's hard rules. Never serve other people's traffic with the subscriptions. Use Claude
-  subscription models only through Claude Code.
+- Check [provider terms](provider-terms.md). Only configure credentials approved for this use.
+  Never share subscriptions or use multiple accounts to bypass limits.
 - If this is the hub, inspect its public network and sleep state with
   `t3code-proxy doctor -config <config path>` once installed. Before installing, use the checks
   in [agents](agents.md#check-the-environment). Stop before subscription authorization if the

@@ -18,7 +18,7 @@ body:
     id: reproduce
     attributes:
       label: Steps to reproduce
-      description: Commands, client settings, or a curl request that shows the problem.
+      description: Use placeholders for secrets, account names, private URLs and prompts. Include client versions.
       placeholder: |
         1. ...
         2. ...
@@ -50,6 +50,7 @@ body:
       label: Client
       multiple: true
       options:
+        - T3 Code
         - Claude Code
         - Codex
         - Web panel

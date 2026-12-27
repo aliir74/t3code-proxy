@@ -6,11 +6,20 @@ it can be merged, and the rules that keep the hub safe to run.
 By taking part you agree to follow the [code of conduct](CODE_OF_CONDUCT.md). To report a security
 problem, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
 
+## Ways to help
+
+- Try the [sample dashboard](README.md#try-the-panel-with-sample-data) on a small screen or
+  with a keyboard. [Tell us where you got stuck](https://github.com/rune-gh/t3code-proxy/issues/new?template=feedback.yml).
+- Add a synthetic quota fixture for a short window, a delayed reset, or a plan with missing data.
+  Start in [the quota fixtures](web/src/features/quota/__fixtures__) and [panel tests](web/tests).
+- Check the [T3 Code guide](docs/t3code.md) against your operating system and client version.
+  Include the exact label or step that changed.
+
 ## Before you start
 
 - For a bug, open an issue with the bug report form. Include the output of
   `t3code-proxy doctor -json` and the relevant log lines, with keys, tokens and email addresses
-  removed.
+  removed. Never attach a full log, configuration file, or credential file.
 - For a feature or a larger change, open a feature request first so the approach can be agreed
   before you write the code.
 - Small fixes to docs or typos can go straight to a pull request.
@@ -19,10 +28,10 @@ problem, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
 
 You need Go (version in `go.mod`), Bun 1.4.3 for the web panel, and optionally `shellcheck`.
 [Development](docs/development.md) covers the repository layout, the Makefile targets and the
-web panel dev loop.
+web panel dev loop. Fork the repository on GitHub and replace `YOUR-USERNAME` below.
 
 ```sh
-git clone https://github.com/rune-gh/t3code-proxy.git
+git clone https://github.com/YOUR-USERNAME/t3code-proxy.git
 cd t3code-proxy
 make verify
 ```

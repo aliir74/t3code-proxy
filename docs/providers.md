@@ -4,11 +4,9 @@ The hub serves subscription accounts, provider API keys and OpenAI-compatible up
 one endpoint. Keep subscription logins on your always-on home hub. Clients send the hub's access
 key. The hub keeps upstream credentials and refreshes OAuth tokens.
 
-Using subscriptions this way may violate provider terms, and accounts can be suspended or banned.
-Two hard rules apply throughout this page.
-
-1. Never serve other people's traffic with your subscriptions.
-2. Use Claude subscription models only through Claude Code.
+This page describes technical compatibility. Read the [provider rules](provider-terms.md)
+before connecting an account. Start with [API keys](#api-key-providers-and-custom-upstreams).
+Use only credentials and combinations of accounts your provider permits.
 
 Follow [setup](setup.md) for installation and keys. [Environments](environments.md) covers machines
 that run agents, and [box setup](box-setup.md) gives an ordered checklist.
@@ -60,7 +58,7 @@ broader coverage. T3 Code has its own [usage-provider coverage](t3code.md#what-a
 
 | Provider | Login or credential | Served API surface | Quota shown in panel | Pooled limits | Ranked routing |
 | --- | --- | --- | --- | --- | --- |
-| Claude subscription | `-claude-login` | Text APIs, use Claude Code | Yes, account windows | Yes, plan-weighted | Yes, weekly and model-scoped caps |
+| Claude subscription | `-claude-login` | Requires explicit provider permission, Claude Code only | Yes, account windows | Yes, plan-weighted | Yes, weekly and model-scoped caps |
 | Codex / ChatGPT subscription | `-codex-login`, `-codex-device-login` | Text APIs, Responses WebSocket, Codex routes | Yes, account windows and reset credits | Yes, plan-weighted | Yes, weekly |
 | Antigravity / Google account | `-antigravity-login` | Text APIs | Yes, model quota | Yes, per model group | Yes, when the recorder has a reading |
 | Kimi.com | `-kimi-login` | Text APIs | Yes, account quota and plan | Yes | Yes, when the recorder has a reading |
@@ -88,12 +86,12 @@ from the integer credential `weight` used by weighted-round-robin. See [routing]
 
 ## Subscription logins
 
-Run these commands on the hub with the service's config. Repeat once per account. The human
+Only run a login if the provider allows a third-party hub to store and refresh the credential.
+Use the service's config on the hub. The human
 finishes authorization in a browser. On Windows, use the config path from [setup](setup.md).
 
 ```sh
 CONFIG=~/.local/share/t3code-proxy/config.yaml
-t3code-proxy -config "$CONFIG" -claude-login
 t3code-proxy -config "$CONFIG" -codex-login
 t3code-proxy -config "$CONFIG" -codex-device-login
 t3code-proxy -config "$CONFIG" -antigravity-login
@@ -120,12 +118,11 @@ native application on another machine.
 
 ### Headless logins and callbacks
 
-For Claude, Codex browser login and Antigravity, open an SSH tunnel from your laptop before
+For Codex browser login and Antigravity, open an SSH tunnel from your laptop before
 starting the login on the hub. Choose the matching row.
 
 | Login | Callback | Tunnel from laptop |
 | --- | --- | --- |
-| Claude | `http://localhost:54545/callback` | `ssh -L 54545:localhost:54545 <user>@<box>.<tailnet>.ts.net` |
 | Codex browser | `http://localhost:1455/auth/callback` | `ssh -L 1455:localhost:1455 <user>@<box>.<tailnet>.ts.net` |
 | Antigravity | `http://localhost:51121/oauth-callback` | `ssh -L 51121:localhost:51121 <user>@<box>.<tailnet>.ts.net` |
 
@@ -133,13 +130,11 @@ In that SSH session, use the corresponding command with `-no-browser` and open i
 on your laptop.
 
 ```sh
-t3code-proxy -config ~/.local/share/t3code-proxy/config.yaml -claude-login -no-browser
 t3code-proxy -config ~/.local/share/t3code-proxy/config.yaml -codex-login -no-browser
 t3code-proxy -config ~/.local/share/t3code-proxy/config.yaml -antigravity-login -no-browser
 ```
 
-Use the default ports above for Claude and Codex. Their authorization URLs use fixed callback
-URIs in this checkout. Antigravity builds its callback URI from the listener port and supports
+Codex uses a fixed callback URI in this checkout. Antigravity builds its callback URI from the listener port and supports
 `-oauth-callback-port <port>`. Forward that same port if you change it. A busy callback port
 usually means another login is running.
 

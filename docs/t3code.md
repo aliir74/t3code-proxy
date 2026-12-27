@@ -5,9 +5,9 @@ After this page, T3 Code sends its configured providers' requests through your h
 working hub from the [setup guide](setup.md). [Providers](providers.md) lists every subscription
 and API-key upstream, its login flow and its client API surface.
 
-Subscription proxying may violate provider terms and can lead to suspension or a ban. Never
-serve other people's traffic with your subscriptions. The hub enforces the first-party client for
-two of them: Claude subscriptions serve only Claude Code (including the Claude Code instance T3
+Read [provider terms and data handling](provider-terms.md) before connecting an account.
+Use an Anthropic API key for Claude. A client restriction does not grant permission to proxy
+a subscription. The hub also checks the client for two account types. For these accounts, Claude subscriptions serve only Claude Code (including the Claude Code instance T3
 Code runs), and Google Antigravity logins serve only the standalone Antigravity CLI. The hub
 recognizes `agy` by its `antigravity/cli/…` User-Agent, and its ACP server's generate requests by
 the `google-genai-sdk/… gl-go/… cl/…` User-Agent of the Go genai SDK built into it. Other clients
@@ -295,8 +295,8 @@ itself. To see the limits of the accounts behind the hub, add the hub:
 3. Enter the hub URL, `https://<hub>.<tailnet>.ts.net:8317`, and the management secret (not the
    access key).
 
-Remove the hub from the same section when you no longer need it. The usage provider only reads
-limits; it does not route requests.
+Remove the hub from the same section when you no longer need it. Adding a usage provider does not route requests. The management secret grants full
+administrative access. Only provide it to an environment you trust to manage the hub.
 
 ## What appears under Limits
 
@@ -312,7 +312,7 @@ The hub web panel has its own quota views and plan-aware pool charts. Its Claude
 charts let you weight accounts by plan. Configure those weights to match your subscriptions.
 The [capability table](providers.md#capability-table) gives the panel's coverage, and
 [quota history](quota-history.md) describes the recorder. T3 Code reads provider usage through
-the management endpoints below. The panel's chart weights are stored in that browser.
+the management endpoints below. Current hubs store plan weights on the hub. Older hubs keep them in the browser.
 
 ## Reset credits
 

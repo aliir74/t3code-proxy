@@ -22,8 +22,8 @@ Start with a short explanation in your own words. Cover these points:
   [token maxing video](https://www.youtube.com/watch?v=D8PikZ1KhUo) and
   [gist](https://gist.github.com/t3dotgg/59a521d2ee8d70aaf90e280c175072af). t3code-proxy is not
   affiliated with T3, Anthropic or OpenAI.
-- Using subscriptions this way may violate the providers' terms, and accounts can be suspended or
-  banned. The user carries that risk.
+- Check [provider terms](provider-terms.md). Use API keys unless the provider explicitly allows
+  subscription proxying. Unauthorized use can lead to suspension.
 - The user does the browser sign-ins. You run the commands.
 
 ## Ask first
@@ -41,8 +41,8 @@ Get answers to these before you change anything:
 6. Should you edit their normal Claude Code and Codex config, or use a second config directory and
    leave the normal setup alone?
 7. Do they use T3 Code, and on which machines do its environments run?
-8. Do they accept the ban risk and the two rules: never serve other people's traffic with these
-   subscriptions, and use Claude subscription models only through Claude Code? If not, stop.
+8. Does the provider permit this setup for each account? If unclear, skip that subscription.
+   Never share credentials or use multiple accounts to bypass a limit.
 
 ## Check the environment
 
@@ -80,7 +80,7 @@ Follow the [setup guide](setup.md) in order:
 1. Install with the script for the hub's platform.
 2. Confirm the config. The installer generates the access key and management secret.
 3. Confirm the service runs and the machine does not sleep.
-4. Sign accounts in on the hub.
+4. Configure permitted provider keys on the hub.
 5. Run `tailscale serve`.
 6. Edit the client config files. Back each file up first. Check for an existing
    `ANTHROPIC_BASE_URL` in `~/.claude/settings.json` and an existing `model_provider` in
@@ -110,7 +110,7 @@ Follow the [setup guide](setup.md) in order:
 Finish on a client machine, not on the hub:
 
 ```sh
-curl -s https://<hub>.<tailnet>.ts.net:8317/v1/models -H "Authorization: Bearer <access key>" | head -c 300
+curl -s "https://<hub>.<tailnet>.ts.net:8317/v1/models" -H "Authorization: Bearer <access key>" | head -c 300
 ```
 
 The output should start with a JSON model list. Then ask the user to open

@@ -7,8 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
 ### Added
 
+- **Overview → Charts** compares provider forecasts, remaining quota, and hourly drain.
+  Each provider has its own window selector. Try the [sample panel](README.md#try-the-panel-with-sample-data).
+- `deploy/t3code/agy-acp`: runs the standalone Antigravity CLI as T3 Code's Antigravity runtime,
+  so T3 Code shows the hub's whole Antigravity catalogue. Setup in `docs/t3code.md`.
 - **Capacity by provider** on the Overview compares what each provider has left, weighted by plan.
   Cmd+K or Ctrl+K finds a page, and the account status filters show how many accounts they match.
 - Claude routes accept gzip and zstd request bodies, and the OpenAI routes accept gzip besides zstd.
@@ -119,6 +125,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- New installs leave full request logging off, limit log storage to 100 MB, and keep up to
+  10 error logs. Upgrades preserve existing settings. [Review retention](docs/configuration.md#logs-and-usage-statistics).
+
 - The hub logs one line when ChatGPT logins upload the whole conversation in every Codex turn only
   because `routing.session-affinity` is off, at start and when a config or login change makes it so.
 - ChatGPT logins need no setting for fast Codex turns anymore. With `routing.session-affinity` and the
@@ -189,12 +198,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `upstream.codex.upstream-request-compression: false` to switch it off. A configuration copied from
   an older `config.example.yaml` may contain that `false`; remove the line to get the default.
 
-### Added
-
-- `deploy/t3code/agy-acp`: runs the standalone Antigravity CLI as T3 Code's Antigravity runtime,
-  so T3 Code shows the hub's whole Antigravity catalogue. Setup in `docs/t3code.md`.
-
 ### Fixed
+
+- A failed remote save no longer counts as a successful Codex renewal. Reauthorization can
+  reuse the issued client ID. The panel writes credentials atomically and preserves explicit
+  false settings when saving configuration.
+- The hub honors explicit Claude account holds and Antigravity suspensions. Request preparation
+  handles canceled waits and accounts that change during renewal.
+- An interrupted Meta stream reports a failure. A terminal event carrying the response
+  preserves its output.
 
 - Codex switches accounts when a shared ChatGPT subscription reaches its limit
   (`subscription_sharing_usage_limit_exceeded`), which looked like an invalid request.
