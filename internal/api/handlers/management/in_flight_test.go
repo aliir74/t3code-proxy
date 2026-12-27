@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	coreauth "github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
@@ -60,4 +61,32 @@ func TestGetInFlightRequestsNilManager(t *testing.T) {
 	if payload.InFlight != 0 {
 		t.Fatalf("in_flight = %d, want 0", payload.InFlight)
 	}
+}
+
+func TestGetInFlightRequestsDuringManagerReplacement(t *testing.T) {
+	h := &Handler{}
+	manager := coreauth.NewManager(nil, nil, nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 1000 {
+			h.SetAuthManager(manager)
+			h.SetAuthManager(nil)
+		}
+	}()
+	start := time.Now()
+	for range 100 {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		h.GetInFlightRequests(c)
+		var snapshot inFlightResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if snapshot.ObservedAt.Before(start) || snapshot.ObservedAt.After(time.Now()) || snapshot.ObservedAt.Location() != time.UTC ||
+			snapshot.InFlight != 0 || snapshot.ByProvider == nil || len(snapshot.ByProvider) != 0 || snapshot.OldestStartedAt != nil || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("invalid empty snapshot: %s", rec.Body)
+		}
+	}
+	<-done
 }

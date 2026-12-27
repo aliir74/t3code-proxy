@@ -320,11 +320,15 @@ func writeManifest(dir string, m Manifest) error {
 	return atomicFile(filepath.Join(dir, m.File+manifestSuffix), func(f *os.File) error { _, err := f.Write(m.bytes()); return err })
 }
 
+func (s *segment) sealedName() string {
+	return strings.TrimSuffix(filepath.Base(s.path), ".live") + ".jsonl.zst.age"
+}
+
 func (s *segment) seal(cfg config.TraceArchiveConfig) error {
 	if err := s.f.Sync(); err != nil {
 		return err
 	}
-	target := strings.TrimSuffix(s.path, ".live") + ".jsonl.zst.age"
+	target := filepath.Join(filepath.Dir(s.path), s.sealedName())
 	var keys []age.Recipient
 	for _, key := range cfg.Recipients {
 		k, err := age.ParseX25519Recipient(key)

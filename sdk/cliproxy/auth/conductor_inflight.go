@@ -169,9 +169,10 @@ func wrapInFlightStreamResult(result *cliproxyexecutor.StreamResult, scope *inFl
 		// or cancellation). The output channel closes only after the inner
 		// channel is fully drained so callers keep the original happens-before
 		// between stream end and upstream result bookkeeping.
+		// Publish the final count before consumers can observe EOF.
+		defer close(out)
 		defer scope.end()
 		if result.Chunks == nil {
-			close(out)
 			return
 		}
 		forward := true
@@ -181,7 +182,6 @@ func wrapInFlightStreamResult(result *cliproxyexecutor.StreamResult, scope *inFl
 				forward = false
 			case chunk, ok := <-result.Chunks:
 				if !ok {
-					close(out)
 					return
 				}
 				select {
@@ -198,7 +198,6 @@ func wrapInFlightStreamResult(result *cliproxyexecutor.StreamResult, scope *inFl
 		scope.end()
 		for range result.Chunks {
 		}
-		close(out)
 	}()
 	return &cliproxyexecutor.StreamResult{Headers: result.Headers, Chunks: out}
 }

@@ -44,6 +44,7 @@ type worker struct {
 	statusMu                    sync.Mutex
 	live                        counts
 	date, lastError, lastUpload string
+	liveTarget                  string
 	failed                      atomic.Bool
 }
 
@@ -245,9 +246,11 @@ func (w *worker) snapshot() {
 	defer w.statusMu.Unlock()
 	w.live = counts{}
 	w.date = ""
+	w.liveTarget = ""
 	if w.segment != nil {
 		w.live = w.segment.counts
 		w.date = w.segment.date
+		w.liveTarget = w.segment.sealedName()
 	}
 }
 func (w *worker) sealSegment() error {
@@ -296,8 +299,8 @@ func (w *worker) record(d *call) error {
 }
 func (w *worker) fail(err error) {
 	if err != nil {
-		w.failed.Store(true)
 		w.statusMu.Lock()
+		w.failed.Store(true)
 		w.lastError = err.Error()
 		w.statusMu.Unlock()
 		log.WithError(err).Error("trace archive writer stopped")
@@ -385,6 +388,7 @@ func (r *Recorder) Seal(ctx context.Context) error {
 }
 
 type Status struct {
+	ObservedAt  time.Time  `json:"observed_at"`
 	Enabled     bool       `json:"enabled"`
 	Queue       int        `json:"queue_depth"`
 	Dropped     uint64     `json:"dropped"`
@@ -399,14 +403,18 @@ type Status struct {
 func (r *Recorder) Status() Status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	s := Status{Dropped: r.dropped.Load(), Error: r.lastError, Segments: []Manifest{}, Ratio: 1}
+	now := time.Now().UTC()
+	day := now.Format(time.DateOnly)
+	s := Status{ObservedAt: now, Dropped: r.dropped.Load(), Error: r.lastError, Segments: []Manifest{}, Ratio: 1}
 	var c counts
+	var liveTarget string
 	if w := r.active.Load(); w != nil {
+		w.statusMu.Lock()
 		s.Enabled = !w.failed.Load()
 		s.Queue = len(w.queue)
-		w.statusMu.Lock()
-		if w.date == today() {
+		if w.date == day {
 			c = w.live
+			liveTarget = w.liveTarget
 		}
 		s.Error = w.lastError
 		s.UploadError = w.lastUpload
@@ -417,15 +425,33 @@ func (r *Recorder) Status() Status {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.Error = err.Error()
 		}
-		s.Segments = append(s.Segments, ms...)
 		for _, m := range ms {
-			if m.Date == today() {
+			// A seal publishes the manifest before retiring the live snapshot.
+			// The manifest is authoritative even if cleanup of the live file failed.
+			if m.File == liveTarget {
+				c = counts{}
+				break
+			}
+		}
+		for _, m := range ms {
+			if m.UploadedTo != "" {
+				m.UploadedTo = "[redacted]"
+			}
+			s.Segments = append(s.Segments, m)
+			if m.Date == day {
 				c.Calls += m.Counts.Calls
 				c.Bytes += m.Counts.Bytes
 				c.Unique += m.Counts.Unique
 				c.Referenced += m.Counts.Referenced
 			}
 		}
+	}
+	// Filesystem and uploader errors can contain paths and remote credentials.
+	if s.Error != "" {
+		s.Error = "Trace archive unavailable"
+	}
+	if s.UploadError != "" {
+		s.UploadError = "Trace archive maintenance failed"
 	}
 	s.Calls = c.Calls
 	s.Bytes = c.Bytes

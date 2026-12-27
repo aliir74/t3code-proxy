@@ -11,6 +11,7 @@ import (
 // request count endpoint. It intentionally exposes counts only: no request
 // bodies, prompts, client addresses, or credential identifiers.
 type inFlightResponse struct {
+	ObservedAt      time.Time        `json:"observed_at"`
 	InFlight        int64            `json:"in_flight"`
 	OldestStartedAt *time.Time       `json:"oldest_started_at,omitempty"`
 	ByProvider      map[string]int64 `json:"by_provider"`
@@ -25,8 +26,8 @@ func (h *Handler) GetInFlightRequests(c *gin.Context) {
 		return
 	}
 	resp := inFlightResponse{ByProvider: map[string]int64{}}
-	if h.authManager != nil {
-		snapshot := h.authManager.InFlightSnapshot()
+	if manager := h.authManagerSnapshot(); manager != nil {
+		snapshot := manager.InFlightSnapshot()
 		resp.InFlight = snapshot.InFlight
 		if !snapshot.OldestStartedAt.IsZero() {
 			oldest := snapshot.OldestStartedAt.UTC()
@@ -36,5 +37,7 @@ func (h *Handler) GetInFlightRequests(c *gin.Context) {
 			resp.ByProvider = snapshot.ByProvider
 		}
 	}
+	resp.ObservedAt = time.Now().UTC()
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, resp)
 }

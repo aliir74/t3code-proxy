@@ -3,6 +3,7 @@ package tracearchive
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 	"github.com/MoeForge/moego/ojson"
@@ -416,4 +418,54 @@ func TestRecoverEvictionBeforeLiveReconciliation(t *testing.T) {
 	}
 	_, err = os.Stat(path)
 	check(t, err)
+}
+
+func TestStatusDuringManifestPublication(t *testing.T) {
+	dir := t.TempDir()
+	r := &Recorder{cfg: config.TraceArchiveConfig{Dir: dir}}
+	day := today()
+	current := Manifest{File: "traces-" + day + "-2.jsonl.zst.age", Date: day, SHA256: strings.Repeat("a", 64),
+		Counts: counts{Calls: 2, Bytes: 20, Unique: 4, Referenced: 8}, UploadedTo: "private-remote:archive"}
+	w := &worker{date: day, live: current.Counts, liveTarget: current.File, lastError: "open /private-dir", lastUpload: "private-remote"}
+	r.active.Store(w)
+	previous := current
+	previous.File = "traces-" + day + "-1.jsonl.zst.age"
+	check(t, writeManifest(dir, previous))
+	yesterday := current
+	yesterday.Date = time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)
+	yesterday.File = "traces-" + yesterday.Date + "-3.jsonl.zst.age"
+	check(t, writeManifest(dir, yesterday))
+	for _, phase := range []string{"live", "published", "retired"} {
+		switch phase {
+		case "published":
+			check(t, writeManifest(dir, current))
+		case "retired":
+			w.snapshot()
+		}
+		s := r.Status()
+		if s.ObservedAt.Location() != time.UTC || s.ObservedAt.Format(time.DateOnly) != day || s.Calls != 4 || s.Bytes != 40 || s.Ratio != 2 {
+			t.Fatalf("%s: calls %d, bytes %d, ratio %v", phase, s.Calls, s.Bytes, s.Ratio)
+		}
+		raw, err := json.Marshal(s)
+		check(t, err)
+		if bytes.Contains(raw, []byte("private-")) || s.Error == "" || s.UploadError == "" || s.Segments[0].UploadedTo == "" {
+			t.Fatal("status must preserve failure and upload signals without private details")
+		}
+	}
+}
+
+func TestStatusConcurrentSeal(t *testing.T) {
+	r := recorder(t, config.TraceArchiveConfig{Dir: t.TempDir()})
+	submit(t, r, "{}", "{}")
+	done := make(chan error, 1)
+	go func() { done <- r.Seal(t.Context()) }()
+	for range 50 {
+		if s := r.Status(); s.Calls > 1 || s.Error != "" {
+			t.Fatalf("status while sealing: %+v", s)
+		}
+	}
+	check(t, <-done)
+	if s := r.Status(); s.Calls != 1 || len(s.Segments) != 1 {
+		t.Fatalf("sealed status: %+v", s)
+	}
 }
