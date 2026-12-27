@@ -46,6 +46,7 @@ import {
   type HistoryAccountDetailProps,
 } from './components/AccountDetail';
 import { claudeSignIns, availableHistory } from './claudeSignIn';
+import { CapacitySummary } from './components/CapacitySummary';
 import { OtherAccountsTable } from './components/OtherAccountsTable';
 import { PoolAccountsTable } from './components/PoolAccountsTable';
 import { ResetsView } from './components/ResetsView';
@@ -715,7 +716,11 @@ export function QuotaPage() {
   );
 
   const effectiveWeightsFor = planWeights.effectiveFor;
-  const rowsByProvider = useMemo(() => {
+  const { rowsByProvider, summaryWindows } = useMemo(() => {
+    const summaryWindows: Record<
+      string,
+      { primary: string | null; labels: Record<string, string> }
+    > = {};
     const out: Record<PoolProvider, PoolAccountRow[]> = {};
     pooledProviders.forEach((provider) => {
       const providerEntries = entries.filter((entry) => entry.type === provider);
@@ -744,6 +749,8 @@ export function QuotaPage() {
               signIn: signIns.get(account.authIndex),
             }));
       const { windows, orderingKey } = windowsByProvider.get(provider)!;
+      const primary = isLivePoolProvider(provider) ? 'seven_day' : orderingKey;
+      summaryWindows[provider] = { primary, labels: providerWindowLabels(windows) };
       // Separate limits of one login (Mistral): the key a request uses decides which one pays.
       const limits = poolHistory.accounts
         .filter((account) => account.provider === provider && account.budgetOf)
@@ -751,13 +758,13 @@ export function QuotaPage() {
       out[provider] = buildPoolAccountRows(poolHistory, provider, inputs, now, {
         // Columns read shortest first, like 5-hour before weekly.
         windowKeys: [...windows].reverse().map((window) => window.key),
-        primary: orderingKey,
+        primary,
         weights: effectiveWeightsFor(provider),
         order: orders?.[provider]?.length ? orders[provider] : limits,
         routed: limits.length === 0,
       });
     });
-    return out;
+    return { rowsByProvider: out, summaryWindows };
   }, [
     effectiveWeightsFor,
     entries,
@@ -924,9 +931,6 @@ export function QuotaPage() {
     return <HistoryAccountDetail {...recorded} />;
   };
 
-  const providerSummary = filterTypes
-    .map((type) => `${providerCount(type)} ${getTypeLabel(t, type)}`)
-    .join(', ');
   const accountTotal = entries.length + historyOnlyTotal;
   const description =
     accountTotal === 0
@@ -934,12 +938,11 @@ export function QuotaPage() {
         ? t('quota_overview.summary_loading')
         : t('quota_overview.summary_none')
       : [
-          // Attention leads: on narrow screens the one-line summary truncates the provider list,
-          // which the tabs below repeat.
           attentionCount > 0
             ? t('quota_overview.summary_attention', { count: attentionCount })
             : '',
-          t('quota_overview.summary', { count: accountTotal, providers: providerSummary }),
+          t('capacity.total', { count: accountTotal }),
+          t('capacity.providers', { count: filterTypes.length }),
         ]
           .filter(Boolean)
           .join(' · ');
@@ -965,6 +968,14 @@ export function QuotaPage() {
     tabs: recallLayoutFlag('quota.tabs', true),
     views: recallLayoutFlag('quota.views', true),
   }));
+  const [summaryRef, rememberedSummary] = useRememberedSize<HTMLDivElement>(
+    `quota.summary.${layoutBreakpoint()}`,
+    !poolLoading &&
+      !firstLoad &&
+      activeTab === 'all' &&
+      view === 'pools' &&
+      pooledProviders.length > 1
+  );
   const [pageRef, rememberedFirstPool] = useRememberedSize<HTMLDivElement>(
     `quota.first-pool.${layoutBreakpoint()}`,
     !firstLoad && !poolLoading && view === 'pools',
@@ -1061,7 +1072,9 @@ export function QuotaPage() {
         tabs={
           providerTabs || viewSwitch ? (
             <div className={styles.tabsRow}>
-              <div className={styles.providerTabs}>{providerTabs}</div>
+              <div className={styles.providerTabs} data-provider-tabs>
+                {providerTabs}
+              </div>
               {viewSwitch && <div className={styles.viewSwitch}>{viewSwitch}</div>}
             </div>
           ) : undefined
@@ -1077,6 +1090,9 @@ export function QuotaPage() {
       {firstLoad && (
         <div className={styles.skeletons} aria-busy="true">
           <span className="sr-only">{t('quota_overview.loading')}</span>
+          {lastLayout.views && tab === 'all' && view === 'pools' && rememberedSummary && (
+            <Skeleton height={rememberedSummary} rounded={12} />
+          )}
           {lastLayout.views && <Skeleton height={28} width={320} rounded={6} />}
           <Skeleton height={rememberedFirstPool ?? 576} rounded={8} />
           <Skeleton height={180} rounded={8} />
@@ -1128,6 +1144,29 @@ export function QuotaPage() {
 
       {showViews && view === 'pools' && (
         <>
+          {activeTab === 'all' && pooledProviders.length > 1 && (
+            <div ref={summaryRef}>
+              <CapacitySummary
+                providers={pooledProviders.filter((provider) =>
+                  filterTypes.some((type) => type === provider)
+                )}
+                rows={rowsByProvider}
+                windows={summaryWindows}
+                now={now}
+                interval={historyIntervalSeconds}
+                theme={resolvedTheme}
+                locale={locale}
+                onSelect={(provider) => {
+                  handleTabChange(provider);
+                  requestAnimationFrame(() => {
+                    document
+                      .querySelector<HTMLElement>('[data-provider-tabs] [aria-selected="true"]')
+                      ?.focus();
+                  });
+                }}
+              />
+            </div>
+          )}
           <QuotaPoolToolbar
             burnWindow={burnWindow}
             onBurnWindowChange={setBurnWindow}

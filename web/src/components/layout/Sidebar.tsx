@@ -4,6 +4,7 @@ import { IconButton } from '@/components/ui/Button';
 import { IconPanelLeft, IconX } from '@/components/ui/icons';
 import { BRAND_LOGO_URI, BRAND_NAME } from '@/assets/brandLogo';
 import { getSidebarShortcutLabel } from '@/utils/sidebarShortcut';
+import { PageFinder } from './PageFinder';
 import { SidebarNav } from './SidebarNav';
 import { SidebarFooter } from './SidebarFooter';
 import type { NavGroup } from './navigation';
@@ -41,7 +42,7 @@ export function Sidebar({
     if (!isMobile || !drawerOpen) return;
     asideRef.current?.querySelector<HTMLElement>('.nav-item')?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCloseDrawer();
+      if (event.key === 'Escape' && !document.querySelector('dialog[open]')) onCloseDrawer();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
@@ -81,6 +82,7 @@ export function Sidebar({
         )}
       </div>
 
+      <PageFinder groups={groups} collapsed={collapsed} onNavigate={onCloseDrawer} mac={isMac()} />
       <SidebarNav groups={groups} collapsed={collapsed} onNavigate={onCloseDrawer} />
 
       <SidebarFooter collapsed={collapsed} />

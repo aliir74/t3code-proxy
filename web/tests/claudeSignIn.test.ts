@@ -3,6 +3,7 @@ import { apiClient } from '@/services/api/client';
 import { oauthApi } from '@/services/api/oauth';
 import { normalizeQuotaHistory } from '@/services/api/quotaHistory';
 import { availableHistory, claudeSignIns } from '@/features/quota/claudeSignIn';
+import { summarizeCapacity } from '@/features/quota/capacity';
 import { buildPoolAccountRows } from '@/features/quota/accountRows';
 
 const now = Date.UTC(2026, 11, 12);
@@ -30,6 +31,7 @@ test('renewal warnings preserve usable access, stop counting expired capacity an
     [{ ...credential, plan: null, label: 'a', disabled: false, signIn: states.get('a') }],
     now
   );
+  expect(summarizeCapacity(rows, 'seven_day', now, 600).percent).toBeNull();
   expect(rows[0].weekly).toBeNull();
   history.accounts[0].renewalState = 'renewal_verified';
   expect(claudeSignIns([credential], history, now).size).toBe(0);

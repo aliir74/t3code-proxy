@@ -1744,10 +1744,27 @@
     "sort_soonest": "Soonest recovery",
     "soonest_row_hint": "Recovers first on this credential"
   },
+  "capacity": {
+    "total_one": "{{count}} account",
+    "total_other": "{{count}} accounts",
+    "providers_one": "{{count}} provider",
+    "providers_other": "{{count}} providers",
+    "title": "Capacity by provider",
+    "hint": "Plan-weighted share left in each window",
+    "provider": "Provider",
+    "window": "Window",
+    "left": "Remaining",
+    "next": "Next reset",
+    "readings": "Readings",
+    "coverage": "{{measured}} of {{enabled}}",
+    "mobile_coverage": "{{measured}} of {{enabled}} read",
+    "stale": "Stale",
+    "ascending": "Ascending",
+    "descending": "Descending"
+  },
   "quota_overview": {
     "title": "Overview",
     "summary_one": "{{count}} account: {{providers}}",
-    "summary": "{{count}} accounts: {{providers}}",
     "summary_attention_one": "{{count}} needs attention",
     "summary_attention": "{{count}} need attention",
     "summary_loading": "Loading accounts…",
@@ -2329,6 +2346,10 @@
     "auto": "System"
   },
   "sidebar": {
+    "find_page": "Find a page",
+    "no_pages": "No matching pages",
+    "find_hint": "Search pages by name or path",
+    "find_shortcut": "{{modifier}} K",
     "toggle_expand": "Open menu",
     "toggle_collapse": "Close menu",
     "expand": "Expand sidebar",
