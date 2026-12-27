@@ -1357,16 +1357,14 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, auth *Auth, e
 		return auth, false
 	}
 	failedToken := authAccessTokenForRequest(ctx, auth, clientHeaders...)
-	if failedToken != "" {
-		m.markRejectedAccessToken(auth.ID, failedToken)
-	}
 	if alreadyTried || !authHasRefreshCredential(auth) || hasUnauthorizedAuthFailure(auth) {
+		m.markRejectedAccessToken(auth.ID, failedToken, auth.RegistrationEpoch)
 		return auth, false
 	}
 	log.Debugf("unauthorized response for %s (%s), refreshing credentials before fallback", auth.Provider, auth.ID)
-	refreshed, errRefresh := m.refreshAuthForRequest(ctx, auth.ID, failedToken)
-	if errRefresh != nil || refreshed == nil {
-		log.Debugf("credential refresh before fallback failed for %s (%s): %v", auth.Provider, auth.ID, errRefresh)
+	refreshed, errRefresh := m.refreshAuthForRequestAtEpoch(ctx, auth.ID, failedToken, auth.RegistrationEpoch)
+	if errRefresh != nil || refreshed == nil || refreshed.Disabled || refreshed.Status == StatusDisabled {
+		log.Debugf("credential refresh before fallback failed for %s (%s)", auth.Provider, auth.ID)
 		return auth, false
 	}
 	if failedToken != "" && authAccessTokenForRequest(ctx, refreshed, clientHeaders...) == failedToken && (refreshed.RejectedAccessToken == failedToken || refreshed.RejectedSIWCAccessToken == failedToken) {
@@ -1428,14 +1426,16 @@ func isForceRefreshContext(ctx context.Context) bool {
 	return IsForceRefreshContext(ctx)
 }
 
-func (m *Manager) markRejectedAccessToken(id, failedAccessToken string) {
+func (m *Manager) markRejectedAccessToken(id, failedAccessToken string, registrationEpoch uint64) {
 	if m == nil || id == "" || failedAccessToken == "" {
 		return
 	}
 	releaseMutation := m.lockAuthMutation(id)
 	defer releaseMutation()
 	m.mu.Lock()
-	if current := m.auths[id]; current != nil && recordRejectedTokenOnAuth(current, failedAccessToken) {
+	if current := m.auths[id]; current != nil &&
+		(registrationEpoch == 0 || current.RegistrationEpoch == registrationEpoch) &&
+		recordRejectedTokenOnAuth(current, failedAccessToken) {
 		current.Generation++
 		current.UpdatedAt = time.Now()
 		m.auths[id] = current
@@ -1479,7 +1479,7 @@ func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessT
 		return nil, errors.New("auth id is empty")
 	}
 	if failedAccessToken != "" {
-		m.markRejectedAccessToken(id, failedAccessToken)
+		m.markRejectedAccessToken(id, failedAccessToken, registrationEpoch)
 	}
 
 	releaseRefresh, errLock := m.lockRefreshContext(ctx, id)
@@ -1501,6 +1501,12 @@ func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessT
 	if auth == nil || exec == nil {
 		return nil, errors.New("auth or executor not found")
 	}
+	if registrationEpoch != 0 && auth.RegistrationEpoch != registrationEpoch {
+		return nil, errors.New("auth registration changed before refresh")
+	}
+	if failedAccessToken != "" && (auth.Disabled || auth.Status == StatusDisabled) {
+		return nil, errors.New("credential disabled before refresh")
+	}
 	if m.claudeRefreshUnavailable(auth) {
 		return nil, errors.New("auth does not support token refresh")
 	}
@@ -1516,9 +1522,6 @@ func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessT
 		} else if journal, okJournal := store.(codex.RefreshJournal); okJournal {
 			ctx = codex.WithRefreshJournal(ctx, journal)
 		}
-	}
-	if registrationEpoch != 0 && auth.RegistrationEpoch != registrationEpoch {
-		return nil, errors.New("auth registration changed before refresh")
 	}
 	if observed != nil {
 		if err := ctx.Err(); err != nil {
@@ -1547,9 +1550,9 @@ func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessT
 		if !authMatchesTokenPartition(auth, failedAccessToken) && (authAccessToken(auth) != "" || authOuterAccessToken(auth) != "") {
 			return auth.Clone(), nil
 		}
-		// Claude usage and profile reads can reject the same token concurrently.
-		// Recheck a failed renewal's backoff under the per-credential refresh lock.
-		if !forceRefresh && strings.EqualFold(auth.Provider, "claude") && auth.RefreshError != nil &&
+		// Concurrent 401s share a failed renewal's backoff as well as its success.
+		// Keep independent Codex grants eligible for their own renewal.
+		if !forceRefresh && authSIWCTokenField(auth, "refresh_token") == "" && auth.RefreshError != nil &&
 			!auth.RequiresSignIn && auth.NextRefreshAfter.After(time.Now()) {
 			return nil, auth.RefreshError
 		}
@@ -1708,7 +1711,8 @@ func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessT
 		}
 		retryAfter := now.Add(backoff)
 		m.mu.Lock()
-		if current := m.auths[id]; current != nil {
+		if current := m.auths[id]; current != nil && current.RegistrationEpoch == base.RegistrationEpoch &&
+			current.CredentialVersion == base.CredentialVersion && !secretGrantChanged(base, current) {
 			pendingJob := m.refreshJobs[id]
 			isJobPending := pendingJob != nil && current.NextRefreshAfter.Equal(pendingJob.pendingUntil)
 			if isJobPending || current.NextRefreshAfter.IsZero() || current.NextRefreshAfter.Before(retryAfter) {
@@ -1741,7 +1745,7 @@ func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessT
 			}
 		}
 	}
-	log.Debugf("refreshed %s, %s, %v", auth.Provider, auth.ID, err)
+	log.Debugf("refresh finished for %s (%s), success=%t", auth.Provider, auth.ID, err == nil)
 	if err != nil {
 		unauthorized := isUnauthorizedError(err)
 		invalidGrant := isInvalidGrantError(err)
@@ -2012,7 +2016,7 @@ func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessT
 	saved, errUpdate := m.UpdateRefreshedAuth(commitCtx, base, updated)
 	if errUpdate != nil {
 		// Warn, not debug: a restart after a lost persist fails with invalid_grant.
-		log.WithFields(log.Fields{"auth_id": auth.ID, "credential": auth.ID, "provider": auth.Provider}).Warnf("persist refreshed auth %s (%s) failed: %v", auth.Provider, auth.ID, errUpdate)
+		log.WithFields(log.Fields{"auth_id": auth.ID, "credential": auth.ID, "provider": auth.Provider}).Warnf("persist refreshed auth %s (%s) failed: %v", auth.Provider, auth.ID, sanitizeRenewalMessage(errUpdate.Error()))
 		return nil, errUpdate
 	}
 	if saved == nil {
@@ -2121,7 +2125,7 @@ func (m *Manager) ForceRefreshAll(ctx context.Context) []ForceRefreshResult {
 				_, err := m.ForceRefreshAuth(ctx, job.authID)
 				res := ForceRefreshResult{ID: job.authID, Success: err == nil}
 				if err != nil {
-					res.Error = err.Error()
+					res.Error = sanitizeRenewalMessage(err.Error())
 				}
 				results[job.index] = res
 			}
