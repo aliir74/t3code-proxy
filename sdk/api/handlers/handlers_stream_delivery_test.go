@@ -180,3 +180,19 @@ func TestNextStreamChunkReportsCancellationWhenTheChannelClosesWithIt(t *testing
 		t.Fatalf("closed channel on a live context: ok=%v canceled=%v, want the end of the stream", ok, canceled)
 	}
 }
+
+func TestStreamStopsBeforeQueuedDataAfterCancellationOrDeadline(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, release := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer release()
+	for _, ctx := range []context.Context{canceled, expired} {
+		chunks := make(chan coreexecutor.StreamChunk, 1)
+		chunks <- coreexecutor.StreamChunk{Payload: []byte("queued")}
+		for range 10 {
+			if _, ok, stopped := nextStreamChunk(ctx, nil, nil, chunks); ok || !stopped || len(chunks) != 1 {
+				t.Fatalf("read from the stream after %v", ctx.Err())
+			}
+		}
+	}
+}

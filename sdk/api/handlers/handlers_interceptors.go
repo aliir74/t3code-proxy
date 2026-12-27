@@ -229,6 +229,10 @@ func cloneByteSlices(src [][]byte) [][]byte {
 }
 
 func nextStreamChunk(ctx context.Context, pending *[]coreexecutor.StreamChunk, closed *bool, chunks <-chan coreexecutor.StreamChunk) (coreexecutor.StreamChunk, bool, bool) {
+	// Do not consume queued data or run interceptors after the client has left.
+	if ctx != nil && ctx.Err() != nil {
+		return coreexecutor.StreamChunk{}, false, true
+	}
 	if pending != nil && len(*pending) > 0 {
 		chunk := (*pending)[0]
 		(*pending)[0] = coreexecutor.StreamChunk{}
