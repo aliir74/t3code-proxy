@@ -19,6 +19,7 @@ func issue7017WaitSetup(t *testing.T, auth *Auth, model string) (*Manager, authS
 	t.Helper()
 	withQuotaCooldownEnabled(t)
 	manager := NewManager(nil, nil, nil)
+	manager.RegisterExecutor(&retryRoundCallExecutor{identifier: "codex"})
 	reg := registry.GetGlobalRegistry()
 	reg.RegisterClient(auth.ID, "codex", []*registry.ModelInfo{{ID: model}, {ID: "gpt-6-astra"}})
 	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })

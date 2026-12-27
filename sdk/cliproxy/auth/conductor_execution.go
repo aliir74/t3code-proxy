@@ -416,7 +416,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 			preferredUpstreamErr = errStream
 		}
 		if m.HomeEnabled() && retryRoundPending {
-			if wait, okWait := pendingHomeRetryRoundDelay(errStream, maxWait, &homeRetryLimit, pinnedAuthIDFromMetadata(opts.Metadata) == ""); okWait && m.homeRetryAllowed(attempt-1, homeRetryLimit) {
+			if wait, okWait := pendingHomeRetryRoundDelay(errStream, maxWait, &homeRetryLimit, pinnedAuthIDFromMetadata(opts.Metadata) == ""); okWait && m.homeRetryAllowed(attempt-1, homeRetryLimit, defaultRequestRetry) {
 				if retryRoundWaited {
 					return nil, unwrapExecutionBoundaryError(errStream)
 				}
@@ -1217,7 +1217,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			return nil, &Error{Code: "executor_not_found", Message: "executor not registered"}
 		}
 		if homeMode {
-			m.observeHomeRetryLimit(auth, selection, homeRetryLimit)
+			m.observeHomeRetryLimit(auth, selection, homeRetryLimit, defaultRequestRetry)
 		}
 		if selection != nil && allowSameAuthRetry && maxRetryCredentials > 0 && len(attempted) >= maxRetryCredentials && auth.ID != lastHomeAuthID {
 			if errEnd := m.endHomeSelectionBeforeRedispatch(ctx, selection, "max_retry_credentials"); errEnd != nil {

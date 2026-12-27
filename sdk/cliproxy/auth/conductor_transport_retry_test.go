@@ -44,6 +44,7 @@ func dialRefusedError() error {
 
 func TestManager_ShouldRetryAfterError_RetriesPreHTTPTransportFailure(t *testing.T) {
 	m := NewManager(nil, nil, nil)
+	m.RegisterExecutor(&retryRoundCallExecutor{identifier: "codex"})
 	m.SetRetryConfig(1, 0, 0)
 	model := "gpt-transport-retry-" + uuid.NewString()
 	authID := "transport-retry-" + uuid.NewString()

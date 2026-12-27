@@ -201,6 +201,7 @@ func TestClosestCooldownWaitWithAttempted_ExpiredCooldownDoesNotTriggerZeroWaitF
 	withQuotaCooldownEnabled(t)
 
 	manager := NewManager(nil, nil, nil)
+	manager.RegisterExecutor(&retryRoundCallExecutor{identifier: "google"})
 	now := time.Now()
 	expired := now.Add(-5 * time.Second)
 
@@ -361,6 +362,7 @@ func TestManager_ShouldRetryAfterError_429EnforcesCooldownWaitEvenWithLargeMaxWa
 	withQuotaCooldownEnabled(t)
 
 	manager := NewManager(nil, nil, nil)
+	manager.RegisterExecutor(&retryRoundCallExecutor{identifier: "google"})
 	now := time.Now()
 	expired := now.Add(-5 * time.Second)
 
@@ -405,6 +407,7 @@ func TestClosestCooldownWaitWithAttempted_RespectsManagerAndProviderCoolingOverr
 	withQuotaCooldownEnabled(t)
 
 	manager := NewManager(nil, nil, nil)
+	manager.RegisterExecutor(&retryRoundCallExecutor{identifier: "openai-compatibility"})
 	now := time.Now()
 	expired := now.Add(-5 * time.Second)
 

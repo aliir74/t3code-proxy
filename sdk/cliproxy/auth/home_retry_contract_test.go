@@ -559,6 +559,7 @@ func TestRetryIntervalFiltersCooldownCredentials(t *testing.T) {
 				model    = "gpt"
 			)
 			manager := NewManager(nil, nil, nil)
+			manager.RegisterExecutor(&retryRoundCallExecutor{identifier: "retry-interval-contract"})
 			manager.SetRetryConfig(1, 30*time.Second, 0)
 			now := time.Now()
 			for index, cooldown := range test.cooldowns {
@@ -769,7 +770,7 @@ func TestHomeRetryRoundUsesEarliestCredentialRetryAfter(t *testing.T) {
 	manager.RegisterExecutor(executor)
 
 	retryLimit := -1
-	_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 2, &retryLimit)
+	_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 2, &retryLimit, 0, 0)
 	if !isHomeRetryRoundExhausted(errExecute) {
 		t.Fatalf("executeHomeOnce() error = %v, want exhausted retry round", errExecute)
 	}
@@ -836,7 +837,7 @@ func TestHomeSelectionFailureIsNotHiddenByEarlierUpstreamAttempt(t *testing.T) {
 			manager.RegisterExecutor(executor)
 
 			retryLimit := -1
-			_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 2, &retryLimit)
+			_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 2, &retryLimit, 0, 0)
 			var authErr *Error
 			if !errors.As(errExecute, &authErr) || authErr == nil || authErr.Code != test.wantCode {
 				t.Fatalf("executeHomeOnce() error = %#v, want selection error %q", errExecute, test.wantCode)
@@ -943,7 +944,7 @@ func TestHomeRetryRoundUsesAuthoritativeRemoteCooldown(t *testing.T) {
 		{
 			name: "nonstream",
 			execute: func(manager *Manager, retryLimit *int) error {
-				_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 2, retryLimit)
+				_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 2, retryLimit, 0, 0)
 				return errExecute
 			},
 		},
@@ -995,7 +996,7 @@ func TestHomeCooldownClassificationPreservesNonRetryableRoundStatus(t *testing.T
 		{
 			name: "nonstream",
 			execute: func(manager *Manager, retryLimit *int) error {
-				_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 2, retryLimit)
+				_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 2, retryLimit, 0, 0)
 				return errExecute
 			},
 		},
@@ -1046,14 +1047,14 @@ func TestHomeRetryRoundStartsImmediatelyWhenHomeReportsAvailableNextRound(t *tes
 		{
 			name: "nonstream",
 			execute: func(manager *Manager, retryLimit *int) error {
-				_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 0, retryLimit)
+				_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 0, retryLimit, 0, 1)
 				return errExecute
 			},
 		},
 		{
 			name: "stream",
 			execute: func(manager *Manager, retryLimit *int) error {
-				_, errExecute := manager.executeStreamMixedOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{Stream: true}, 0, retryLimit, 0, 0)
+				_, errExecute := manager.executeStreamMixedOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{Stream: true}, 0, retryLimit, 0, 1)
 				return errExecute
 			},
 		},
@@ -1098,7 +1099,7 @@ func TestHomeRetryRoundUsesRemoteCooldownWhenAttemptedErrorHasNoTiming(t *testin
 		{
 			name: "nonstream",
 			execute: func(manager *Manager, retryLimit *int) error {
-				_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 2, retryLimit)
+				_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, 2, retryLimit, 0, 0)
 				return errExecute
 			},
 		},
@@ -1430,7 +1431,7 @@ func TestHomeLocalSelectionRejectionWaitsForReleaseAcknowledgement(t *testing.T)
 			blockedGroup:        executionregistry.ReleaseGroup{CredentialID: "home-retry-a", Model: "gpt"},
 			blockedSequence:     2,
 			execute: func(manager *Manager, maxRetryCredentials int, retryLimit *int) error {
-				_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, maxRetryCredentials, retryLimit)
+				_, errExecute := manager.executeHomeOnce(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{}, false, maxRetryCredentials, retryLimit, 0, 0)
 				return errExecute
 			},
 		},
