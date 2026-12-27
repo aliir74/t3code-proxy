@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"bytes"
-	"encoding/json"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
+	log "github.com/sirupsen/logrus"
 )
 
 // MaxRequestBodyBytesContextKey stores the configured request body size limit (in bytes) on the Gin context.
@@ -63,11 +65,14 @@ func ReadRequestBody(c *gin.Context) ([]byte, error) {
 		if errors.As(err, &maxBytesErr) {
 			return nil, err
 		}
-		if json.Valid(raw) {
-			return raw, nil
+		if ojson.ValidBytes(raw) {
+			decoded = raw
+		} else {
+			return nil, err
 		}
-		return nil, err
 	}
+	// The handler passes plaintext to executors and plugins.
+	c.Request.Header.Del("Content-Encoding")
 	return decoded, nil
 }
 
@@ -81,6 +86,12 @@ func decodeRequestBody(raw []byte, encoding string, maxBytes int64) ([]byte, err
 			continue
 		case "zstd":
 			decoded, err := decodeZstdRequestBody(body, maxBytes)
+			if err != nil {
+				return nil, err
+			}
+			body = decoded
+		case "gzip", "x-gzip":
+			decoded, err := decodeGzipRequestBody(body, maxBytes)
 			if err != nil {
 				return nil, err
 			}
@@ -99,13 +110,29 @@ func decodeZstdRequestBody(raw []byte, maxBytes int64) ([]byte, error) {
 	}
 	defer decoder.Close()
 
-	var reader io.Reader = decoder
+	return readDecodedRequestBody(decoder, maxBytes, "zstd")
+}
+
+func decodeGzipRequestBody(raw []byte, maxBytes int64) ([]byte, error) {
+	decoder, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create gzip request decoder: %w", err)
+	}
+	defer func() {
+		if errClose := decoder.Close(); errClose != nil {
+			log.Warnf("failed to close gzip request decoder: %v", errClose)
+		}
+	}()
+	return readDecodedRequestBody(decoder, maxBytes, "gzip")
+}
+
+func readDecodedRequestBody(reader io.Reader, maxBytes int64, encoding string) ([]byte, error) {
 	if maxBytes > 0 && maxBytes < math.MaxInt64 {
-		reader = io.LimitReader(decoder, maxBytes+1)
+		reader = io.LimitReader(reader, maxBytes+1)
 	}
 	decoded, err := io.ReadAll(reader)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode zstd request body: %w", err)
+		return nil, fmt.Errorf("failed to decode %s request body: %w", encoding, err)
 	}
 	if maxBytes > 0 && int64(len(decoded)) > maxBytes {
 		return nil, &http.MaxBytesError{Limit: maxBytes}
