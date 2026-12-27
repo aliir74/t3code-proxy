@@ -155,3 +155,33 @@ func TestParseCodexUsageFallbacks(t *testing.T) {
 		t.Fatalf("unexpected windows: %+v", windows)
 	}
 }
+
+func TestUsageRejectsPartialDocuments(t *testing.T) {
+	for _, suffix := range []string{"", "}extra"} {
+		claude := []byte(`{"seven_day":{"utilization":1}` + suffix)
+		if windows, err := ParseClaudeUsage(claude); err != errEmptyPayload || windows != nil {
+			t.Error("accepted incomplete Claude usage")
+		}
+		codex := []byte(`{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":1}}` + suffix)
+		if windows, plan, err := ParseCodexUsage(codex, time.Unix(1731600000, 0)); err != errEmptyPayload || windows != nil || plan != "" {
+			t.Error("accepted incomplete Codex usage")
+		}
+		if ParseClaudePlan([]byte(`{"account":{"has_claude_max":true}`+suffix)) != "" {
+			t.Error("accepted incomplete Claude profile")
+		}
+	}
+}
+
+func TestCodexResetBounds(t *testing.T) {
+	now := time.Unix(1731600000, 0)
+	body := []byte(`{"rate_limit":{
+		"primary_window":{"used_percent":12,"reset_at":1e18,"reset_after_seconds":60},
+		"secondary_window":{"used_percent":34,"reset_after_seconds":1e30}
+	}}`)
+	windows, _, err := ParseCodexUsage(body, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWindow(t, windows, WindowFiveHour, 12, ptr(now.Add(time.Minute).UnixMilli()), 5)
+	assertWindow(t, windows, WindowSevenDay, 34, nil, 168)
+}
