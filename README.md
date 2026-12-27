@@ -19,11 +19,12 @@
 </p>
 
 <p align="center">
-  <a href="#try-the-panel-with-sample-data">Try the demo</a> ·
-  <a href="#install-the-hub">Install</a> ·
-  <a href="docs/t3code.md">Connect T3 Code</a> ·
-  <a href="https://github.com/rune-gh/t3code-proxy/issues/new?template=feedback.yml">Give feedback</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="#try-the-panel-with-sample-data">Try&nbsp;the&nbsp;demo</a>&nbsp;·
+  <a href="#install-the-hub">Install</a>&nbsp;·
+  <a href="docs/t3code.md">Connect&nbsp;T3&nbsp;Code</a>&nbsp;·
+  <a href="https://github.com/rune-gh/t3code-proxy/issues/new?template=feedback.yml">Give&nbsp;feedback</a>&nbsp;·
+  <a href="CONTRIBUTING.md">Contribute</a>&nbsp;·
+  <a href="#contributors">Contributors</a>
 </p>
 
 <p align="center">
@@ -100,7 +101,14 @@ sh install.sh --no-service
 Keep the panel private. The management secret grants administrative access.
 See the [setup guide](docs/setup.md) for Windows, background services, and remote access.
 
-## Help improve the project
+## Contributors
+
+<p>
+  <a href="https://github.com/rune-gh"><img src="https://avatars.githubusercontent.com/u/157205701?s=96&amp;v=4" width="44" height="44" align="middle" alt=""> <strong>@rune-gh</strong></a>
+  maintains t3code-proxy. <a href="https://github.com/rune-gh/t3code-proxy/graphs/contributors">View all contributions</a>
+</p>
+
+### Help improve the project
 
 Try the sample panel on a phone, test a reset forecast with synthetic readings, or check a
 [T3 Code setup step](docs/t3code.md) on your OS. We welcome small documentation fixes and tests.
