@@ -489,6 +489,8 @@ export interface AccountTrack {
   share: number;
   /** Backend window key this account contributes (e.g. `seven_day_fable`). */
   windowKey: string;
+  /** Expected time between polls, for distinguishing outages from sparse schedules. */
+  intervalMs?: number;
   /** Successful samples, ascending by time. */
   points: TrackPoint[];
 }
@@ -566,6 +568,7 @@ export function buildAccountTracks(
       weight: weightForAccount(account, weights),
       share: 1,
       windowKey,
+      intervalMs: history.intervalSeconds * 1000,
       points,
     });
   });
@@ -759,59 +762,71 @@ interface BurnObservation {
   tickRate: number;
 }
 
-/** Ignore future observations and split tick timing at refills. */
-function observeBurn(track: AccountTrack, now: number, hours: number): BurnObservation {
+const observationGapMs = (track: AccountTrack) =>
+  Math.max(CURRENT_WINDOW_GRACE_MS, 3 * (track.intervalMs ?? 0));
+
+/** Use the current run of polls for recent demand. The sustained average can
+ * also use older runs, excluding both the time and the usage across outages. */
+function observeBurn(
+  track: AccountTrack,
+  now: number,
+  hours: number,
+  sustained = false
+): BurnObservation {
   const start = now - hours * HOUR_MS;
   const last = lastIndexAtOrBefore(track.points, now);
   const first = Math.max(0, lastIndexAtOrBefore(track.points, start));
-  if (last <= first) return { consumed: 0, coverageHours: 0, tickRate: 0 };
-  const from = Math.max(start, track.points[first].t);
+  const grace = 3 * (track.intervalMs ?? 0);
+  const gap = observationGapMs(track);
+  const empty = { consumed: 0, coverageHours: 0, tickRate: 0 };
+  if (last <= first) return empty;
   const until = track.points[last].t;
-  const coverageHours = (until - from) / HOUR_MS;
+  if (now - until > Math.max(HOUR_MS, grace)) return empty;
+
+  let coverageMs = 0;
   let consumed = 0;
-  let timedConsumption = 0;
-  let timedHours = 0;
-  let firstTick: { t: number; observedAt: number; consumed: number } | null = null;
+  let split = false;
+  let firstTick: { t: number; consumed: number } | null = null;
   let lastTick: { t: number; observedAt: number; consumed: number } | null = null;
-  const finishTicks = (end: number) => {
-    if (firstTick && lastTick && lastTick.t > firstTick.t) {
-      const amount = lastTick.consumed - firstTick.consumed;
-      // A long unchanged tail is evidence that the burst has ended.
-      const interval = (lastTick.t - firstTick.t) / Math.max(1, amount);
-      timedConsumption += amount;
-      timedHours +=
-        (lastTick.t - firstTick.t + Math.max(0, end - lastTick.observedAt - interval)) / HOUR_MS;
-    }
-    firstTick = null;
-    lastTick = null;
-  };
-  let previous = track.points[first];
   for (let i = first + 1; i <= last; i += 1) {
+    const previous = track.points[i - 1];
     const point = track.points[i];
+    if (point.t <= previous.t) continue;
+    if (point.t - previous.t > gap) {
+      if (!sustained) {
+        consumed = coverageMs = 0;
+        firstTick = lastTick = null;
+        split = false;
+      }
+      continue;
+    }
+    coverageMs += point.t - Math.max(start, previous.t);
     const reset = resetBetween(previous, point);
-    if (reset !== null || point.remaining > previous.remaining) {
-      finishTicks(reset ?? point.t);
-    }
-    const baseline = reset !== null ? 100 : previous.remaining;
-    const drop = Math.max(0, baseline - point.remaining);
-    if (point.t > start && drop > 0) {
-      consumed += drop;
-      // Midpoint of the polling bracket, bounded by the selected lookback.
-      // An inferred refill is only known to have happened between polls.
-      const after = reset !== null && reset === previous.resetsAt ? reset : previous.t;
-      const t = (Math.max(from, after) + point.t) / 2;
-      lastTick = { t, observedAt: point.t, consumed };
-      firstTick ??= lastTick;
-    }
-    previous = point;
+    if (reset !== null || point.remaining > previous.remaining) split = true;
+    const drop = (reset !== null ? 100 : previous.remaining) - point.remaining;
+    if (drop <= 0) continue;
+    // Only the overlap belongs to this lookback. A scheduled reset narrows
+    // the polling bracket, an inferred refill can be anywhere between polls.
+    const after = reset !== null && reset === previous.resetsAt ? reset : previous.t;
+    const from = Math.max(start, after);
+    consumed += after < start ? drop * ((point.t - start) / (point.t - after)) : drop;
+    if (sustained || split) continue;
+    lastTick = { t: (from + point.t) / 2, observedAt: point.t, consumed };
+    firstTick ??= lastTick;
   }
-  finishTicks(until);
-  return {
-    consumed,
-    coverageHours,
-    tickRate:
-      timedHours > 0 ? timedConsumption / Math.max(0.5, timedHours) : consumed / coverageHours,
-  };
+
+  if (coverageMs <= 0) return empty;
+  const coverageHours = coverageMs / HOUR_MS;
+  // Tick timing only makes sense within one uninterrupted counter. Across
+  // resets, average all measured usage, including isolated ticks and idle time.
+  let tickRate = consumed / coverageHours;
+  if (!sustained && !split && firstTick && lastTick && lastTick.t > firstTick.t) {
+    const amount = lastTick.consumed - firstTick.consumed;
+    const interval = (lastTick.t - firstTick.t) / Math.max(1, amount);
+    const idle = Math.max(0, until - lastTick.observedAt - interval);
+    tickRate = amount / Math.max(0.5, (lastTick.t - firstTick.t + idle) / HOUR_MS);
+  }
+  return { consumed, coverageHours, tickRate };
 }
 
 /** Recorded hours of the widened 24h window that make a tickless record a measurement. */
@@ -829,7 +844,11 @@ export function estimateBurnRate(
 ): BurnEstimate {
   let usedHours = Math.min(24, Math.max(0.5, windowHours));
   let observations = tracks.map((track) => observeBurn(track, now, usedHours));
-  const ticks = () => observations.reduce((sum, observation) => sum + observation.consumed, 0);
+  const ticks = () =>
+    observations.reduce(
+      (sum, observation) => sum + (observation.coverageHours >= 0.5 ? observation.consumed : 0),
+      0
+    );
   while (ticks() < 3 && usedHours < 24) {
     usedHours = Math.min(24, usedHours * 2);
     observations = tracks.map((track) => observeBurn(track, now, usedHours));
@@ -845,9 +864,9 @@ export function estimateBurnRate(
   let sustainedRate = 0;
   observations.forEach((observation, index) => {
     if (observation.coverageHours >= 0.5) rate += observation.tickRate * tracks[index].share;
-    const sustained = observeBurn(tracks[index], now, 7 * 24);
+    const sustained = observeBurn(tracks[index], now, 7 * 24, true);
     if (sustained.coverageHours >= 0.5) {
-      sustainedRate += (sustained.consumed / sustained.coverageHours) * tracks[index].share;
+      sustainedRate += sustained.tickRate * tracks[index].share;
     }
   });
   return {
@@ -1152,7 +1171,7 @@ function learnShortWindow(
   for (let i = 1; i < samples.length; i += 1) {
     const previous = samples[i - 1];
     const current = samples[i];
-    if (previous.t < now - 7 * DAY_MS) continue;
+    if (previous.t < now - 7 * DAY_MS || current.t - previous.t > observationGapMs(track)) continue;
     const pw = previous.windows[track.windowKey];
     const cw = current.windows[track.windowKey];
     const ps = previous.windows[key];

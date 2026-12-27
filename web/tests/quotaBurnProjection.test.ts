@@ -188,6 +188,88 @@ describe('tick-aware burn', () => {
     expect(estimate.ticks).toBe(9);
   });
 
+  test('the lookback receives only its share of a sparse polling interval', () => {
+    const t = track([
+      [0, 10],
+      [3, 22],
+    ]);
+    const estimate = estimateBurnRate([t], NOW + 3 * H, 1);
+    expect(estimate.ticks).toBeCloseTo(4);
+    expect(estimate.rate).toBeCloseTo(4);
+    expect(estimate.sustainedRate).toBeCloseTo(4);
+  });
+
+  test('usage after a scheduled reset is spread only over the new window', () => {
+    const t = track([
+      [0, 95],
+      [3, 8],
+    ]);
+    t.points[0].resetsAt = NOW + 2.5 * H;
+    expect(estimateBurnRate([t], NOW + 3 * H, 1).ticks).toBe(8);
+  });
+
+  test('an outage is neither a quiet day nor a burst when the recorder resumes', () => {
+    for (const used of [10, 90]) {
+      const t = track([
+        [0, 10],
+        [24, used],
+      ]);
+      const estimate = estimateBurnRate([t], NOW + 24 * H, 1);
+      expect(estimate.ready).toBe(false);
+      expect(estimate.coverageHours).toBe(0);
+      expect(estimate.rate).toBe(0);
+      expect(estimate.sustainedRate).toBe(0);
+    }
+  });
+
+  test('only measured intervals contribute to sustained demand on either side of a gap', () => {
+    const t = track([
+      [0, 10],
+      [1, 12],
+      [15, 70],
+      [16, 74],
+    ]);
+    const estimate = estimateBurnRate([t], NOW + 16 * H, 1);
+    expect(estimate.ready).toBe(true);
+    expect(estimate.rate).toBeCloseTo(4);
+    expect(estimate.sustainedRate).toBeCloseTo(3);
+    const resumed = estimateBurnRate([t], NOW + 15 * H, 1);
+    expect(resumed.ready).toBe(false);
+    expect(resumed.rate).toBe(0);
+  });
+
+  test('widening does not revive a stale burst while the recorder is offline', () => {
+    const history = pairedHistory();
+    const view = buildPoolView(history, { ...viewOptions, now: NOW + 2 * H });
+    expect(view.burnEstimate.ready).toBe(false);
+    expect(view.projected).toEqual([]);
+    expect(view.poolEmptyAt).toBeNull();
+  });
+
+  test('an idle tail after a refill still counts toward the recent rate', () => {
+    const t = track([
+      [0, 90],
+      [0.5, 93],
+      [1, 96],
+      [1.5, 0],
+      [3, 0],
+      [6, 0],
+    ]);
+    expect(estimateBurnRate([t], NOW + 6 * H, 6).rate).toBeCloseTo(1);
+  });
+
+  test('a new account with too little coverage cannot supply ticks for a quiet sibling', () => {
+    const idle = track([
+      [0, 10],
+      [1, 10],
+    ]);
+    const fresh = track([
+      [0.9, 12],
+      [1, 20],
+    ]);
+    expect(estimateBurnRate([idle, fresh], NOW + H, 1).ready).toBe(false);
+  });
+
   test('future observations cannot alter estimates made before them', () => {
     const t = track([
       [0, 10],
