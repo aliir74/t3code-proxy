@@ -21,9 +21,14 @@ import (
 	coreauth "github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
 	"github.com/rune-oai/t3code-proxy/sdk/proxyutil"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/net/http/httpguts"
 )
 
-const defaultAPICallTimeout = 60 * time.Second
+const (
+	defaultAPICallTimeout   = 60 * time.Second
+	maxAPICallRequestBytes  = 8 << 20
+	maxAPICallResponseBytes = 16 << 20
+)
 
 const (
 	antigravityOAuthClientID     = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
@@ -107,8 +112,9 @@ type apiCallResponse struct {
 //	  -H "Content-Type: application/json" \
 //	  -d '{"auth_index":"<AUTH_INDEX>","method":"POST","url":"https://api.example.com/v1/fetchAvailableModels","header":{"Authorization":"Bearer $TOKEN$","Content-Type":"application/json","User-Agent":"t3code-proxy"},"data":"{}"}'
 func (h *Handler) APICall(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAPICallRequestBytes)
 	var body apiCallRequest
-	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil {
+	if errBindJSON := decodeManagementCommand(c.Request, &body); errBindJSON != nil {
 		c.JSON(clienterror.HTTPStatusFromErrorOr(errBindJSON, http.StatusBadRequest), gin.H{"error": "invalid body"})
 		return
 	}
@@ -125,9 +131,21 @@ func (h *Handler) APICall(c *gin.Context) {
 		return
 	}
 	parsedURL, errParseURL := url.Parse(urlStr)
-	if errParseURL != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
+	if errParseURL != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Hostname() == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid url"})
 		return
+	}
+
+	// Method and header names use the same HTTP token grammar.
+	if !httpguts.ValidHeaderFieldName(method) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid method"})
+		return
+	}
+	for name, value := range body.Header {
+		if !httpguts.ValidHeaderFieldName(name) || !httpguts.ValidHeaderFieldValue(value) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid header"})
+			return
+		}
 	}
 
 	requestProxyURL := strings.TrimSpace(body.ProxyURL)
@@ -168,12 +186,21 @@ func (h *Handler) APICall(c *gin.Context) {
 		return nil
 	}
 
+	// Bound the expanded request as well as the JSON envelope.
+	remaining := maxAPICallRequestBytes - len(body.Data)
+	for _, value := range reqHeaders {
+		remaining -= len(value)
+	}
 	for key, value := range reqHeaders {
 		if !strings.Contains(value, "$TOKEN$") {
 			continue
 		}
 		if errToken := resolveToken(); errToken != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": errToken.Error()})
+			return
+		}
+		if !fitsTokenExpansion(value, token, &remaining) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request too large"})
 			return
 		}
 		reqHeaders[key] = strings.ReplaceAll(value, "$TOKEN$", token)
@@ -189,6 +216,10 @@ func (h *Handler) APICall(c *gin.Context) {
 			if b, errMarshal := json.Marshal(token); errMarshal == nil && len(b) >= 2 {
 				replacement = string(b[1 : len(b)-1])
 			}
+		}
+		if !fitsTokenExpansion(body.Data, replacement, &remaining) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request too large"})
+			return
 		}
 		body.Data = strings.ReplaceAll(body.Data, "$TOKEN$", replacement)
 	}
@@ -219,22 +250,32 @@ func (h *Handler) APICall(c *gin.Context) {
 		Timeout: defaultAPICallTimeout,
 	}
 	httpClient.Transport = h.apiCallTransport(auth, requestProxyURL)
+	defer httpClient.CloseIdleConnections()
+	if tokenResolved {
+		// A custom header or a replayable body may carry the credential.
+		httpClient.CheckRedirect = managementCredentialRedirect
+	}
 
 	resp, errDo := h.doManagementRequest(httpClient, req, auth, token)
 	if errDo != nil {
-		log.WithError(errDo).Debug("management APICall request failed")
+		log.Debug("management APICall request failed")
 		c.JSON(http.StatusBadGateway, gin.H{"error": "request failed"})
 		return
 	}
 	defer func() {
 		if errClose := resp.Body.Close(); errClose != nil {
-			log.Errorf("response body close error: %v", errClose)
+			log.Error("management: failed to close response body")
 		}
 	}()
 
-	respBody, errReadAll := io.ReadAll(resp.Body)
+	respBody, errReadAll := io.ReadAll(io.LimitReader(resp.Body, maxAPICallResponseBytes+1))
 	if errReadAll != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to read response"})
+		return
+	}
+
+	if len(respBody) > maxAPICallResponseBytes {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream response exceeds 16 MiB"})
 		return
 	}
 
@@ -247,6 +288,25 @@ func (h *Handler) APICall(c *gin.Context) {
 		response.BodyBase64 = base64.StdEncoding.EncodeToString(respBody)
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+func fitsTokenExpansion(value, replacement string, remaining *int) bool {
+	if extra := len(replacement) - len("$TOKEN$"); extra > 0 {
+		count := strings.Count(value, "$TOKEN$")
+		if count > *remaining/extra {
+			return false
+		}
+		*remaining -= count * extra
+	}
+	return true
+}
+
+func managementCredentialRedirect(next *http.Request, via []*http.Request) error {
+	origin := via[0].URL
+	if len(via) >= 10 || next.URL.Scheme != origin.Scheme || !strings.EqualFold(next.URL.Host, origin.Host) {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 func firstNonEmptyString(values ...*string) string {
@@ -356,7 +416,7 @@ func (h *Handler) resolveXAIToken(ctx context.Context, auth *coreauth.Auth, requ
 	}
 	var cfg *config.Config
 	if h != nil {
-		cfg = h.cfg
+		cfg = h.configSnapshot()
 	}
 	svc := xaiauth.NewXAIAuthWithProxyURL(cfg, proxyURL)
 	tokenEndpoint := xaiTokenEndpoint(auth)
@@ -453,10 +513,10 @@ func (h *Handler) resolveXAIToken(ctx context.Context, auth *coreauth.Auth, requ
 			log.WithError(errSave).Warn("management APICall: failed to persist refreshed xai oauth token")
 		}
 	}
-	if h != nil && h.authManager != nil {
+	if manager := h.authManagerSnapshot(); manager != nil {
 		auth.LastRefreshedAt = now
 		auth.UpdatedAt = now
-		if _, errUpdate := h.authManager.Update(ctx, auth); errUpdate != nil {
+		if _, errUpdate := manager.Update(ctx, auth); errUpdate != nil {
 			log.WithError(errUpdate).Warn("management APICall: failed to update refreshed xai oauth credential in manager")
 		}
 	}
@@ -615,16 +675,19 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 	}
 	defer func() {
 		if errClose := resp.Body.Close(); errClose != nil {
-			log.Errorf("response body close error: %v", errClose)
+			log.Error("management: failed to close response body")
 		}
 	}()
 
-	bodyBytes, errRead := io.ReadAll(resp.Body)
+	bodyBytes, errRead := io.ReadAll(io.LimitReader(resp.Body, maxAPICallResponseBytes+1))
 	if errRead != nil {
 		return "", errRead
 	}
+	if len(bodyBytes) > maxAPICallResponseBytes {
+		return "", errors.New("token refresh response too large")
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("antigravity oauth token refresh failed: status %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+		return "", fmt.Errorf("antigravity oauth token refresh failed: status %d", resp.StatusCode)
 	}
 
 	var tokenResp struct {
@@ -656,10 +719,10 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 	}
 	auth.Metadata["type"] = "antigravity"
 
-	if h != nil && h.authManager != nil {
+	if manager := h.authManagerSnapshot(); manager != nil {
 		auth.LastRefreshedAt = now
 		auth.UpdatedAt = now
-		_, _ = h.authManager.Update(ctx, auth)
+		_, _ = manager.Update(ctx, auth)
 	}
 
 	return strings.TrimSpace(tokenResp.AccessToken), nil
@@ -723,16 +786,17 @@ func (h *Handler) resolveMetaToken(ctx context.Context, auth *coreauth.Auth, req
 	}
 	var cfg *config.Config
 	if h != nil {
-		cfg = h.cfg
+		cfg = h.configSnapshot()
 	}
 	preparer := metaManagementPreparer{executor: executor.NewMetaExecutor(cfg), proxyURL: requestProxyURL}
 	if !preparer.ShouldPrepareRequestAuth(auth) {
 		return "", nil
 	}
-	if h == nil || h.authManager == nil || auth.ID == "" {
+	manager := h.authManagerSnapshot()
+	if manager == nil || auth.ID == "" {
 		return "", fmt.Errorf("meta token mint requires a registered credential")
 	}
-	updated, err := h.authManager.PrepareRequestAuth(ctx, preparer, auth)
+	updated, err := manager.PrepareRequestAuth(ctx, preparer, auth)
 	if err != nil {
 		return "", err
 	}
@@ -856,11 +920,15 @@ func tokenValueFromMetadata(metadata map[string]any) string {
 }
 
 func (h *Handler) authByIndex(authIndex string) *coreauth.Auth {
+	return authByIndex(h.authManagerSnapshot(), authIndex)
+}
+
+func authByIndex(manager *coreauth.Manager, authIndex string) *coreauth.Auth {
 	authIndex = strings.TrimSpace(authIndex)
-	if authIndex == "" || h == nil || h.authManager == nil {
+	if authIndex == "" || manager == nil {
 		return nil
 	}
-	auths := h.authManager.List()
+	auths := manager.List()
 	for _, auth := range auths {
 		if auth == nil {
 			continue
@@ -882,20 +950,20 @@ func (h *Handler) apiCallTransport(auth *coreauth.Auth, requestProxyURL string) 
 	}
 
 	var proxyCandidates []string
-	if auth != nil {
-		if proxyStr := strings.TrimSpace(auth.ProxyURL); proxyStr != "" {
-			proxyCandidates = append(proxyCandidates, proxyStr)
-		}
-		if h != nil && h.cfg != nil {
+	if auth != nil && strings.TrimSpace(auth.ProxyURL) != "" {
+		proxyCandidates = append(proxyCandidates, strings.TrimSpace(auth.ProxyURL))
+	}
+	if h != nil {
+		h.mu.Lock()
+		if h.cfg != nil {
 			if proxyStr := strings.TrimSpace(proxyURLFromAPIKeyConfig(h.cfg, auth)); proxyStr != "" {
 				proxyCandidates = append(proxyCandidates, proxyStr)
 			}
+			if proxyStr := strings.TrimSpace(h.cfg.ProxyURL); proxyStr != "" {
+				proxyCandidates = append(proxyCandidates, proxyStr)
+			}
 		}
-	}
-	if h != nil && h.cfg != nil {
-		if proxyStr := strings.TrimSpace(h.cfg.ProxyURL); proxyStr != "" {
-			proxyCandidates = append(proxyCandidates, proxyStr)
-		}
+		h.mu.Unlock()
 	}
 
 	for _, proxyStr := range proxyCandidates {
@@ -1052,7 +1120,7 @@ func resolveOpenAICompatAPIKeyProxyURL(cfg *config.Config, auth *coreauth.Auth, 
 func buildProxyTransport(proxyStr string) *http.Transport {
 	transport, _, errBuild := proxyutil.BuildHTTPTransport(proxyStr)
 	if errBuild != nil {
-		log.WithError(errBuild).Debug("build proxy transport failed")
+		log.Debug("build proxy transport failed")
 		return nil
 	}
 	return transport

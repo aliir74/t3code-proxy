@@ -39,7 +39,7 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 		AuthIndex string `json:"auth_index"`
 		Disabled  *bool  `json:"disabled"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := decodeManagementCommand(c.Request, &req); err != nil {
 		c.JSON(clienterror.HTTPStatusFromErrorOr(err, http.StatusBadRequest), gin.H{"error": "invalid request body"})
 		return
 	}

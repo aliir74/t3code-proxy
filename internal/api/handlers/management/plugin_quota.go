@@ -60,8 +60,8 @@ func (h *Handler) GetQuotaProviders(c *gin.Context) {
 // FetchCredentialQuota retrieves normalized quota for a credential via its quota provider or declarative probe.
 func (h *Handler) FetchCredentialQuota(c *gin.Context) {
 	var body credentialQuotaRequest
-	if errBind := c.ShouldBindJSON(&body); errBind != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+	if errBind := decodeManagementCommand(c.Request, &body); errBind != nil {
+		c.JSON(clienterror.HTTPStatusFromErrorOr(errBind, http.StatusBadRequest), gin.H{"error": "invalid request body"})
 		return
 	}
 	authIndex := body.resolveAuthIndex()
@@ -136,8 +136,8 @@ func (h *Handler) FetchCredentialQuota(c *gin.Context) {
 // ResetCredentialQuota resets quota or usage for a credential.
 func (h *Handler) ResetCredentialQuota(c *gin.Context) {
 	var body credentialQuotaRequest
-	if errBind := c.ShouldBindJSON(&body); errBind != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+	if errBind := decodeManagementCommand(c.Request, &body); errBind != nil {
+		c.JSON(clienterror.HTTPStatusFromErrorOr(errBind, http.StatusBadRequest), gin.H{"error": "invalid request body"})
 		return
 	}
 	authIndex := body.resolveAuthIndex()
@@ -253,7 +253,7 @@ func (h *Handler) GetPluginQuota(c *gin.Context) {
 func (h *Handler) FetchPluginQuota(c *gin.Context) {
 	pluginID := strings.TrimSpace(c.Param("id"))
 	var body credentialQuotaRequest
-	if errBind := c.ShouldBindJSON(&body); errBind != nil {
+	if errBind := decodeManagementCommand(c.Request, &body); errBind != nil {
 		c.JSON(clienterror.HTTPStatusFromErrorOr(errBind, http.StatusBadRequest), gin.H{"error": "invalid request body"})
 		return
 	}
@@ -308,11 +308,9 @@ func (h *Handler) ResetPluginQuota(c *gin.Context) {
 	}
 	if authIndex == "" {
 		var body credentialQuotaRequest
-		if errBind := c.ShouldBindJSON(&body); errBind != nil {
-			if status := clienterror.HTTPStatusFromError(errBind); status == http.StatusRequestEntityTooLarge {
-				c.JSON(status, gin.H{"error": errBind.Error()})
-				return
-			}
+		if errBind := decodeManagementCommand(c.Request, &body); errBind != nil {
+			c.JSON(clienterror.HTTPStatusFromErrorOr(errBind, http.StatusBadRequest), gin.H{"error": "invalid request body"})
+			return
 		}
 		authIndex = body.resolveAuthIndex()
 	}
@@ -415,7 +413,7 @@ func (h *Handler) executeQuotaProbe(c *gin.Context, auth *coreauth.Auth, probe m
 		var errToken error
 		token, errToken = h.resolveTokenForAuth(c.Request.Context(), auth, "")
 		if errToken != nil {
-			return pluginapi.QuotaFetchResponse{}, true, fmt.Errorf("probe authentication failed: %w", errToken)
+			return pluginapi.QuotaFetchResponse{}, true, fmt.Errorf("probe authentication failed")
 		}
 		if token == "" {
 			return pluginapi.QuotaFetchResponse{}, true, fmt.Errorf("probe authentication token not found for credential")
@@ -431,7 +429,7 @@ func (h *Handler) executeQuotaProbe(c *gin.Context, auth *coreauth.Auth, probe m
 
 	req, errReq := http.NewRequestWithContext(c.Request.Context(), method, urlStr, reqBody)
 	if errReq != nil {
-		return pluginapi.QuotaFetchResponse{}, false, fmt.Errorf("build probe request: %w", errReq)
+		return pluginapi.QuotaFetchResponse{}, false, fmt.Errorf("build probe request")
 	}
 
 	for k, v := range headers {
@@ -447,23 +445,27 @@ func (h *Handler) executeQuotaProbe(c *gin.Context, auth *coreauth.Auth, probe m
 		Transport: h.apiCallTransport(auth, ""),
 	}
 
+	defer client.CloseIdleConnections()
+	if needsToken {
+		client.CheckRedirect = managementCredentialRedirect
+	}
 	resp, errDo := client.Do(req)
 	if errDo != nil {
-		return pluginapi.QuotaFetchResponse{}, true, fmt.Errorf("probe request failed: %w", errDo)
+		return pluginapi.QuotaFetchResponse{}, true, fmt.Errorf("probe request failed")
 	}
 	defer func() {
 		if errClose := resp.Body.Close(); errClose != nil {
-			log.Errorf("probe response body close error: %v", errClose)
+			log.Error("failed to close quota probe response")
 		}
 	}()
 
-	respBytes, errRead := io.ReadAll(resp.Body)
-	if errRead != nil {
-		return pluginapi.QuotaFetchResponse{}, true, fmt.Errorf("read probe response: %w", errRead)
+	respBytes, errRead := io.ReadAll(io.LimitReader(resp.Body, maxAPICallResponseBytes+1))
+	if errRead != nil || len(respBytes) > maxAPICallResponseBytes {
+		return pluginapi.QuotaFetchResponse{}, true, fmt.Errorf("read probe response")
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return pluginapi.QuotaFetchResponse{}, true, fmt.Errorf("probe returned status %d: %s", resp.StatusCode, string(respBytes))
+		return pluginapi.QuotaFetchResponse{}, true, fmt.Errorf("probe returned status %d", resp.StatusCode)
 	}
 
 	if !json.Valid(respBytes) {
