@@ -219,6 +219,11 @@ func (h *BaseAPIHandler) ForwardStream(c *gin.Context, flusher http.Flusher, can
 	}
 
 	for {
+		// Prioritize disconnects over queued data or a ready terminal marker.
+		if err := c.Request.Context().Err(); err != nil {
+			cancel(err)
+			return
+		}
 		select {
 		case <-c.Request.Context().Done():
 			cancel(c.Request.Context().Err())

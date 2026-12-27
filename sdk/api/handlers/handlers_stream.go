@@ -589,6 +589,14 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 	}
 
 	bootstrapEligible := func(err error) bool {
+		// A translator or interceptor can suppress all output even after
+		// upstream accepted the generation. Never replay that request.
+		if truncated, ok := errors.AsType[coreexecutor.StreamTruncatedError](err); ok && truncated.IsStreamTruncated() {
+			return false
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return false
+		}
 		status := statusFromError(err)
 		if status == 0 {
 			return true
@@ -897,12 +905,7 @@ func validateSSEFrameDataJSON(frame []byte) error {
 	if !found || len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) || json.Valid(payload) {
 		return nil
 	}
-	const max = 512
-	preview := payload
-	if len(preview) > max {
-		preview = preview[:max]
-	}
-	return fmt.Errorf("invalid SSE data JSON (len=%d): %q", len(payload), preview)
+	return fmt.Errorf("invalid SSE data JSON (len=%d)", len(payload))
 }
 
 func validateSSEDataJSON(chunk []byte) error {

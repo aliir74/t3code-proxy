@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -215,5 +216,29 @@ func TestForwardStreamResetsKeepAliveOnEachChunk(t *testing.T) {
 	}
 	if got := recorder.Body.String(); got != "data: {\"part\":1}\n\ndata: {\"part\":2}\n\n" {
 		t.Fatalf("body = %q, want two data chunks", got)
+	}
+}
+
+func TestForwardStreamStopsBeforeQueuedDataAfterDisconnect(t *testing.T) {
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	c.Request = httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+	data := make(chan []byte, 2)
+	data <- []byte("first")
+	data <- []byte("second")
+	close(data)
+	var cause error
+	h := &BaseAPIHandler{}
+	h.ForwardStream(c, rec, func(err error) { cause = err }, data, nil, StreamForwardOptions{
+		WriteChunk: func(chunk []byte) {
+			_, _ = rec.Write(chunk)
+			disconnect()
+		},
+		WriteDone: func() { t.Error("unexpected success after disconnect") },
+	})
+	if !errors.Is(cause, context.Canceled) || rec.Body.String() != "first" {
+		t.Fatalf("cancel = %v, body = %q", cause, rec.Body.String())
 	}
 }
