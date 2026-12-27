@@ -318,3 +318,55 @@ func TestClaudeQuotaStopsOnlyAfterAccessExpires(t *testing.T) {
 		t.Fatalf("terminal grant: error=%q, upstream requests=%d", got.Error, len(up.requests)-n)
 	}
 }
+
+func TestDownsamplePreservesRefillReadings(t *testing.T) {
+	// The default two weeks of ten-minute readings already exceed the cap.
+	const count = 14 * 24 * 6
+	var samples []Sample
+	for i := 0; i < count; i++ {
+		used := 82.0
+		deadline := int64(1005)
+		switch {
+		case i >= 1005:
+			// A scheduled rollover with no visible increase in remaining quota.
+			used, deadline = 12, 2013
+		case i >= 101:
+			used = 3
+		}
+		s := Sample{T: int64(i), AuthIndex: "a", Windows: map[string]Window{
+			WindowSevenDay: {UsedPercent: used, ResetsAt: ptr(deadline), PeriodHours: 168},
+		}}
+		if i == 100 {
+			s.Error, s.Windows = "request failed", nil
+		}
+		samples = append(samples, s)
+	}
+	out := downsample(samples, MaxSamplesPerAccount)
+	if len(out) > MaxSamplesPerAccount {
+		t.Fatalf("returned %d samples", len(out))
+	}
+	kept := map[int64]bool{}
+	for _, s := range out {
+		kept[s.T] = true
+	}
+	for _, want := range []int64{0, 99, 101, 1004, 1005, count - 1} {
+		if !kept[want] {
+			t.Errorf("dropped reading %d", want)
+		}
+	}
+}
+
+func TestDownsampleFrequentRefillsStayBounded(t *testing.T) {
+	var samples []Sample
+	for i := 0; i < 100; i++ {
+		samples = append(samples, Sample{T: int64(i), AuthIndex: "a", Windows: map[string]Window{
+			WindowFiveHour: {UsedPercent: float64(i % 2 * 90)},
+		}})
+	}
+	for limit := 2; limit <= 100; limit++ {
+		out := downsample(samples, limit)
+		if len(out) > limit || out[0].T != 0 || out[len(out)-1].T != 99 {
+			t.Errorf("limit %d: kept %d samples from %d to %d", limit, len(out), out[0].T, out[len(out)-1].T)
+		}
+	}
+}

@@ -53,7 +53,7 @@ const (
 	planSeedRecords     = 5000
 
 	// MaxSamplesPerAccount caps how many samples one account contributes to a
-	// History response; denser ranges are downsampled evenly.
+	// History response; denser ranges are downsampled around resets.
 	MaxSamplesPerAccount = 2000
 	// DefaultRange is the History range when since is not given.
 	DefaultRange = 14 * 24 * time.Hour
@@ -759,8 +759,8 @@ func (r *Recorder) history(since, until, window int64) (History, error) {
 	return out, nil
 }
 
-// downsample keeps at most max samples per account, evenly spaced and always
-// including the newest one. Order is preserved.
+// downsample keeps a regular grid, the newest reading and both sides of
+// likely resets, within the per-account cap. Order is preserved.
 func downsample(samples []Sample, max int) []Sample {
 	if max < 2 {
 		max = 2
@@ -776,9 +776,44 @@ func downsample(samples []Sample, max int) []Sample {
 	if !over {
 		return samples
 	}
+	// A fixed stride can skip the last unspent amount or the first reading
+	// after a refill. Walk back per window so failed and partial polls do not
+	// break pairs. Reserve at least half the budget for the regular grid.
+	type windowID struct{ account, key string }
+	next := make(map[windowID]int)
+	keep := make([]bool, len(samples))
+	reserved := make(map[string]int)
+	for i := len(samples) - 1; i >= 0; i-- {
+		s := samples[i]
+		if counts[s.AuthIndex] <= max || s.Error != "" || reserved[s.AuthIndex]+2 > max/2 {
+			continue
+		}
+		for key, w := range s.Windows {
+			id := windowID{s.AuthIndex, key}
+			j, ok := next[id]
+			next[id] = i
+			if !ok {
+				continue
+			}
+			due := w.ResetsAt != nil && *w.ResetsAt > s.T && *w.ResetsAt <= samples[j].T
+			if !due && samples[j].Windows[key].UsedPercent >= w.UsedPercent {
+				continue
+			}
+			for _, index := range []int{i, j} {
+				if !keep[index] {
+					keep[index] = true
+					reserved[s.AuthIndex]++
+				}
+			}
+			if reserved[s.AuthIndex]+2 > max/2 {
+				break
+			}
+		}
+	}
+
 	seen := make(map[string]int)
 	out := make([]Sample, 0, len(samples))
-	for _, s := range samples {
+	for index, s := range samples {
 		count := counts[s.AuthIndex]
 		i := seen[s.AuthIndex]
 		seen[s.AuthIndex]++
@@ -786,8 +821,9 @@ func downsample(samples []Sample, max int) []Sample {
 			out = append(out, s)
 			continue
 		}
-		stride := (count + max - 2) / (max - 1)
-		if i%stride == 0 || i == count-1 {
+		grid := max - reserved[s.AuthIndex]
+		stride := (count + grid - 2) / (grid - 1)
+		if i%stride == 0 || i == count-1 || keep[index] {
 			out = append(out, s)
 		}
 	}
