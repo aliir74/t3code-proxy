@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/rune-oai/t3code-proxy/internal/registry"
 	cliproxyexecutor "github.com/rune-oai/t3code-proxy/sdk/cliproxy/executor"
 	"golang.org/x/net/http2"
@@ -387,4 +388,69 @@ func TestTransientOutageStaysBounded(t *testing.T) {
 			t.Fatal("the short steps let too many requests through")
 		}
 	}
+}
+
+type rejectionWithDisconnect struct {
+	error
+	status int
+}
+
+func (e rejectionWithDisconnect) Unwrap() error   { return e.error }
+func (e rejectionWithDisconnect) StatusCode() int { return e.status }
+
+func TestHTTPRejectionPrecedesWrappedDisconnect(t *testing.T) {
+	for _, cause := range []error{errors.New("http2: client connection lost"), &websocket.CloseError{Code: websocket.CloseAbnormalClosure}} {
+		if !shouldSkipCredentialCooldown(resultErrorFromError(cause)) {
+			t.Error("disconnect alone should not cool a credential")
+		}
+		for status, reason := range map[int]string{401: "unauthorized", 429: "quota", 503: "transient_error", 529: "transient_error"} {
+			result := resultErrorFromError(rejectionWithDisconnect{cause, status})
+			if shouldSkipCredentialCooldown(result) || cooldownErrorReason(result) != reason {
+				t.Errorf("HTTP %d wrapping %T classified as %q (%q)", status, cause, cooldownErrorReason(result), result.Code)
+			}
+		}
+	}
+}
+
+func TestOverloadHintSurvivesConcurrentFailuresAndFallback(t *testing.T) {
+	withQuotaCooldownEnabled(t)
+	setTransientCooldownForTest(t, 0)
+	synctest.Test(t, func(t *testing.T) {
+		upstream := &flakyUpstream{fail: func(string, time.Duration) error { return nil }}
+		m := newTransientHoldManager(t, 2, upstream)
+		hint := 37 * time.Second
+		seqs := []uint64{m.nextExecutionSeq(), m.nextExecutionSeq(), m.nextExecutionSeq()}
+		var reports sync.WaitGroup
+		for i, failure := range []Result{
+			{Error: &Error{HTTPStatus: 529}, RetryAfter: &hint},
+			{Error: resultErrorFromError(errStreamReset)},
+			{Error: &Error{HTTPStatus: 503}},
+		} {
+			failure.AuthID, failure.Provider, failure.Model, failure.ExecutionSeq = "transient-hold-0", "gemini", transientHoldModel, seqs[i]
+			reports.Go(func() { m.MarkResult(context.Background(), failure) })
+		}
+		reports.Wait()
+		auth, _ := m.GetByID("transient-hold-0")
+		state := auth.ModelStates[transientHoldModel]
+		if time.Until(state.NextRetryAfter) != hint || state.Quota.Exceeded || state.transientHoldStep != 0 {
+			t.Fatalf("hold %v, quota %t, step %d", time.Until(state.NextRetryAfter), state.Quota.Exceeded, state.transientHoldStep)
+		}
+		var sends sync.WaitGroup
+		for _, send := range transientHoldRequests {
+			sends.Go(func() {
+				if errSend := send(m); errSend != nil {
+					t.Errorf("fallback failed: %v", errSend)
+				}
+			})
+		}
+		sends.Wait()
+		if len(upstream.calls) != len(transientHoldRequests) {
+			t.Fatalf("calls: %v", upstream.calls)
+		}
+		for _, call := range upstream.calls {
+			if call.auth != "transient-hold-1" || call.at != 0 {
+				t.Fatalf("unexpected fallback: %+v", call)
+			}
+		}
+	})
 }
