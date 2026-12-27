@@ -113,22 +113,26 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 		c.JSON(400, gin.H{"error": errPagination.Error()})
 		return
 	}
-	if h.authManager == nil {
-		h.listAuthFilesFromDisk(c, pagination)
+	h.mu.Lock()
+	manager, host := h.authManager, h.pluginHost
+	var authDir string
+	if h.cfg != nil {
+		authDir = h.cfg.AuthDir
+	}
+	h.mu.Unlock()
+	if manager == nil {
+		h.listAuthFilesFromDisk(c, pagination, authDir)
 		return
 	}
 	nameFilter := strings.TrimSpace(c.Query("name"))
 	authIndexFilter := strings.TrimSpace(c.Query("auth_index"))
-	h.mu.Lock()
-	host := h.pluginHost
-	h.mu.Unlock()
 	quota := authFileQuotaContext{v8: c.GetBool(ConfigV8ContextKey)}
 	if host != nil {
 		quota.pluginIDs = host.QuotaProviderPluginIDs(c.Request.Context())
 	}
-	auths := h.authManager.List()
+	auths := manager.List()
 	observedAt := time.Now().UTC()
-	cooldownsKnown := !h.authManager.HomeEnabled()
+	cooldownsKnown := !manager.HomeEnabled()
 	if pagination.enabled {
 		matching := make([]*coreauth.Auth, 0, len(auths))
 		for _, auth := range auths {
@@ -346,8 +350,8 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 
 	// Try to find auth ID via authManager
 	var authID string
-	if h.authManager != nil {
-		auths := h.authManager.List()
+	if manager := h.authManagerSnapshot(); manager != nil {
+		auths := manager.List()
 		for _, auth := range auths {
 			if auth.FileName == name || auth.ID == name {
 				authID = auth.ID
@@ -385,11 +389,11 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 }
 
 // List auth files from disk when the auth manager is unavailable.
-func (h *Handler) listAuthFilesFromDisk(c *gin.Context, pagination authFilesPagination) {
+func (h *Handler) listAuthFilesFromDisk(c *gin.Context, pagination authFilesPagination, authDir string) {
 	observedAt := time.Now().UTC()
 	nameFilter := strings.TrimSpace(c.Query("name"))
 	authIndexFilter := strings.TrimSpace(c.Query("auth_index"))
-	entries, err := os.ReadDir(h.cfg.AuthDir)
+	entries, err := os.ReadDir(authDir)
 	if err != nil {
 		c.JSON(500, gin.H{"error": fmt.Sprintf("failed to read auth dir: %v", err)})
 		return
@@ -425,7 +429,7 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, pagination authFilesPagi
 		fileData := gin.H{"name": name, "size": candidate.info.Size(), "modtime": candidate.info.ModTime(), "cooldowns": nil}
 
 		// Read file to get type field
-		full := filepath.Join(h.cfg.AuthDir, name)
+		full := filepath.Join(authDir, name)
 		if data, errRead := os.ReadFile(full); errRead == nil {
 			var fieldBuf [7]ojson.Result
 			fields := ojson.GetManyBytesNoCopy(fieldBuf[:0], data, "type", "email", "project_id", "priority", coreauth.AttributeWeight, "note", "websockets")

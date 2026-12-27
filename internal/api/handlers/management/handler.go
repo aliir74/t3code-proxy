@@ -45,6 +45,7 @@ type Handler struct {
 	reloadGeneration        uint64
 	appliedReloadGeneration uint64
 	attemptsMu              sync.Mutex
+	nextAttemptCleanup      time.Time
 	failedAttempts          map[string]*attemptInfo // keyed by client IP
 	authManager             *coreauth.Manager
 	tokenStore              coreauth.Store
@@ -86,28 +87,16 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 		allowRemoteOverride: envSecret != "",
 		envSecret:           envSecret,
 	}
-	h.startAttemptCleanup()
 	return h
 }
 
-// startAttemptCleanup launches a background goroutine that periodically
-// removes stale IP entries from failedAttempts to prevent memory leaks.
-func (h *Handler) startAttemptCleanup() {
-	go func() {
-		ticker := time.NewTicker(attemptCleanupInterval)
-		defer ticker.Stop()
-		for range ticker.C {
-			h.purgeStaleAttempts()
-		}
-	}()
-}
-
-// purgeStaleAttempts removes IP entries that have been idle beyond attemptMaxIdleTime
-// and whose ban (if any) has expired.
-func (h *Handler) purgeStaleAttempts() {
-	now := time.Now()
-	h.attemptsMu.Lock()
-	defer h.attemptsMu.Unlock()
+// Sweep on the next authentication attempt so a stopped server is not
+// retained forever by a cleanup ticker. Caller holds attemptsMu.
+func (h *Handler) purgeStaleAttemptsLocked(now time.Time) {
+	if now.Before(h.nextAttemptCleanup) {
+		return
+	}
+	h.nextAttemptCleanup = now.Add(attemptCleanupInterval)
 	for ip, ai := range h.failedAttempts {
 		// Skip if still banned
 		if !ai.blockedUntil.IsZero() && now.Before(ai.blockedUntil) {
@@ -153,11 +142,23 @@ func (h *Handler) SetConfig(cfg *config.Config) {
 	}
 }
 
-// configSnapshot reads h.cfg under h.mu, for code that runs outside the request holding it.
+// configSnapshot isolates long-running readers from both reloads and in-place
+// management edits, including changes to nested slices and maps.
 func (h *Handler) configSnapshot() *config.Config {
+	if h == nil {
+		return nil
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.cfg
+	return h.cfg.CloneForRuntime()
+}
+
+// configView supplies zero values for legacy GETs before config is available.
+func (h *Handler) configView() *config.Config {
+	if cfg := h.configSnapshot(); cfg != nil {
+		return cfg
+	}
+	return &config.Config{}
 }
 
 // oauthConfigWithProxy returns a configuration snapshot for an OAuth session.
@@ -174,13 +175,8 @@ func (h *Handler) oauthConfigWithProxy(proxyURL string) *config.Config {
 			SDKConfig: config.SDKConfig{ProxyURL: proxyURL},
 		}
 	}
-	cloned := cfg.CloneForRuntime()
-	if cloned == nil {
-		copied := *cfg
-		cloned = &copied
-	}
-	cloned.ProxyURL = proxyURL
-	return cloned
+	cfg.ProxyURL = proxyURL
+	return cfg
 }
 
 // isStaleConfigFileSnapshotLocked reports whether cfg was parsed from config file
@@ -416,6 +412,7 @@ func (h *Handler) AuthenticateManagementKey(clientIP string, localClient bool, p
 
 	now := time.Now()
 	h.attemptsMu.Lock()
+	h.purgeStaleAttemptsLocked(now)
 	ai := h.failedAttempts[clientIP]
 	if ai != nil && !ai.blockedUntil.IsZero() {
 		if now.Before(ai.blockedUntil) {
