@@ -9,7 +9,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { Input } from '@/components/ui/Input';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Select } from '@/components/ui/Select';
-import { Tabs } from '@/components/ui/Tabs';
+import { SegmentedControl, Tabs } from '@/components/ui/Tabs';
 import { Toolbar } from '@/components/ui/Toolbar';
 import { Tooltip } from '@/components/ui/Tooltip';
 import {
@@ -388,11 +388,31 @@ export function AuthFilesPage() {
     else selectAllVisible(pageItems);
   };
 
+  const counts = useMemo(() => {
+    const result = { all: 0, enabled: 0, disabled: 0, problem: 0 };
+    for (const file of files) {
+      if (activeFilter !== 'all' && providerOf(file) !== activeFilter) continue;
+      if (!matchesAuthFileSearch(file, normalizedSearch, wildcardSearch)) continue;
+      result.all++;
+      if (file.disabled === true) result.disabled++;
+      else result.enabled++;
+      if (isProblemAuthFile(file)) result.problem++;
+    }
+    return result;
+  }, [activeFilter, files, normalizedSearch, wildcardSearch]);
   const statusFilterOptions = [
-    { value: 'all', label: t('auth_files.problem_filter_all') },
-    { value: 'enabled', label: t('auth_files.problem_filter_enabled') },
-    { value: 'disabled', label: t('auth_files.problem_filter_disabled') },
-    { value: 'problem', label: t('auth_files.problem_filter_problem') },
+    { value: 'all', label: t('auth_files.filter_all'), count: counts.all },
+    { value: 'enabled', label: t('auth_files.problem_filter_enabled'), count: counts.enabled },
+    { value: 'disabled', label: t('auth_files.problem_filter_disabled'), count: counts.disabled },
+    {
+      value: 'problem',
+      label: (
+        <span className={counts.problem ? styles.attention : undefined}>
+          {t('auth_files.problem_filter_problem')}
+        </span>
+      ),
+      count: counts.problem,
+    },
   ];
 
   const sortOptions = [
@@ -569,10 +589,10 @@ export function AuthFilesPage() {
                 rightElement={<IconSearch size={14} aria-hidden="true" />}
               />
             </div>
-            <Select
-              fullWidth={false}
+            <SegmentedControl
+              className={styles.statuses}
               value={statusFilterMode}
-              options={statusFilterOptions}
+              items={statusFilterOptions}
               onChange={(value) => {
                 if (!isAuthFilesStatusFilterMode(value)) return;
                 setStatusFilterMode(value);

@@ -66,7 +66,15 @@ export function MainLayout() {
         sidebar.drawerOpen ? ' drawer-open' : ''
       }`}
     >
-      <a className="skip-link" href="#main-content">
+      <a
+        className="skip-link"
+        href="#main-content"
+        onClick={(event) => {
+          // The hash belongs to the router. Move keyboard focus without navigating.
+          event.preventDefault();
+          document.getElementById('main-content')?.focus();
+        }}
+      >
         {t('sidebar.skip_to_content')}
       </a>
 
