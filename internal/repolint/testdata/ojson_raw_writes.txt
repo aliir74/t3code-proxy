@@ -11,7 +11,6 @@
 6 internal/runtime/executor/claude_executor_request.go
 1 internal/runtime/executor/claude_signing.go
 1 internal/runtime/executor/codex_executor_reasoning.go
-1 internal/runtime/executor/codex_executor_terminal.go
 5 internal/runtime/executor/codex_openai_images.go
 2 internal/runtime/executor/codex_websockets_duplex.go
 1 internal/runtime/executor/codex_websockets_errors.go

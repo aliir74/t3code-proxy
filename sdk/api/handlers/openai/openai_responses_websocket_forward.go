@@ -268,7 +268,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 				// StreamChunk.Err still arrives through errs and closes the socket.
 				// Known credential quota/cooldown errors are not recoverable on the
 				// same socket and must still consult the replay guard.
-				if eventType == wsEventTypeError {
+				if eventType == wsEventTypeError || (eventType == "response.failed" && isSubscriptionSharingLimit(payloads[i])) {
 					errMsg := responsesWebsocketErrorMessageFromPayload(payloads[i])
 					if h != nil && h.AuthManager != nil && opts.duplexStream != nil && opts.duplexStream() && errMsg != nil &&
 						(isResponsesWebsocketQuotaOrCooldownError(errMsg.Error) || strings.Contains(errMsg.Error.Error(), "server_is_overloaded")) {
@@ -424,6 +424,17 @@ func shouldExposeResponsesUpstreamError(errMsg *interfaces.ErrorMessage) bool {
 	return clienterror.IsRequestFault(status, errMsg.Error)
 }
 
+// Local 403 permission errors can also carry insufficient_quota. Only the
+// explicit sharing code overrides a downstream error's original status.
+func isSubscriptionSharingLimit(payload []byte) bool {
+	for _, path := range []string{"error.code", "response.error.code", "body.error.code", "code"} {
+		if strings.EqualFold(strings.TrimSpace(ojson.GetBytesNoCopy(payload, path).String()), "subscription_sharing_usage_limit_exceeded") {
+			return true
+		}
+	}
+	return false
+}
+
 func isResponsesWebsocketQuotaOrCooldownError(err error) bool {
 	if err == nil {
 		return false
@@ -462,7 +473,7 @@ func isResponsesWebsocketQuotaOrCooldownError(err error) bool {
 			return true
 		}
 	}
-	return false
+	return isSubscriptionSharingLimit([]byte(body))
 }
 
 func writeResponsesWebsocketTerminalError(
@@ -494,6 +505,24 @@ func writeResponsesWebsocketTerminalError(
 		}
 	}
 
+	if isSubscriptionSharingLimit(payload) {
+		doc := ojson.NewDoc(payload)
+		if nested := doc.Get("response.error"); nested.IsObject() {
+			if err := doc.SetRaw("error", nested.Raw); err != nil {
+				return nil, false, err
+			}
+			if err := doc.Delete("response"); err != nil {
+				return nil, false, err
+			}
+		}
+		if err := doc.Set("type", wsEventTypeError); err != nil {
+			return nil, false, err
+		}
+		if err := doc.Set("status", http.StatusTooManyRequests); err != nil {
+			return nil, false, err
+		}
+		payload = doc.Bytes()
+	}
 	wrote, errClose := writer.closeWithPayload(payload)
 	if wrote && wsTimelineLog != nil {
 		wsTimelineLog.Append("response", payload, time.Now())
