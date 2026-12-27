@@ -86,27 +86,27 @@ oauth:
 
 func baseOptions() Options {
 	files := fstest.MapFS{
-		"home/cfg/config.yaml":          {Data: []byte(goodConfig)},
-		"home/auths/claude-a.json":      {Data: []byte(`{"type":"claude","email":"a"}`)},
-		"home/auths/claude-b.json":      {Data: []byte(`{"type":"claude"}`)},
-		"home/auths/codex-a.json":       {Data: []byte(`{"type":"codex"}`)},
-		"home/auths/notes.txt":          {Data: []byte("x")},
-		"var/lib/systemd/linger/daniel": {Data: nil},
+		"home/cfg/config.yaml":                {Data: []byte(goodConfig)},
+		"home/auths/claude-a.json":            {Data: []byte(`{"type":"claude","email":"a"}`)},
+		"home/auths/claude-b.json":            {Data: []byte(`{"type":"claude"}`)},
+		"home/auths/codex-a.json":             {Data: []byte(`{"type":"codex"}`)},
+		"home/auths/notes.txt":                {Data: []byte("x")},
+		"var/lib/systemd/linger/fixture-user": {Data: nil},
 	}
 	return Options{
 		ConfigPath: "/home/cfg/config.yaml",
 		GOOS:       "linux",
 		GOARCH:     "amd64",
 		HomeDir:    "/home",
-		Username:   "daniel",
+		Username:   "fixture-user",
 		Runner: &fakeRunner{
 			paths: map[string]string{"systemctl": "/bin/systemctl", "tailscale": "/bin/tailscale", "loginctl": "/bin/loginctl"},
 			outputs: map[string]string{
 				"systemctl is-enabled sleep.target suspend.target hibernate.target hybrid-sleep.target": "masked\nmasked\nmasked\nmasked\n",
-				"/bin/tailscale status --json":                    `{"BackendState":"Running","Self":{"DNSName":"hub.tail1234.ts.net."}}`,
-				"/bin/tailscale serve status --json":              `{"TCP":{"8317":{"HTTPS":true}},"Web":{"hub.tail1234.ts.net:8317":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8317"}}}}}`,
-				"systemctl --user is-active t3code-proxy.service": "active\n",
-				"loginctl show-user daniel --property=Linger":     "Linger=yes\n",
+				"/bin/tailscale status --json":                      `{"BackendState":"Running","Self":{"DNSName":"hub.example.ts.net."}}`,
+				"/bin/tailscale serve status --json":                `{"TCP":{"8317":{"HTTPS":true}},"Web":{"hub.example.ts.net:8317":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8317"}}}}}`,
+				"systemctl --user is-active t3code-proxy.service":   "active\n",
+				"loginctl show-user fixture-user --property=Linger": "Linger=yes\n",
 			},
 		},
 		HTTP:  fakeHTTP{status: map[string]int{ipinfoOrgURL: 200}, body: map[string]string{ipinfoOrgURL: "AS7922 Comcast Cable Communications, LLC\n"}},
@@ -133,7 +133,7 @@ func TestRunAllOK(t *testing.T) {
 		t.Fatalf("expected ok, got:\n%s", buf.String())
 	}
 	out := buf.String()
-	for _, want := range []string{"ok    os", "Comcast", "claude 2, codex 1", "hub.tail1234.ts.net"} {
+	for _, want := range []string{"ok    os", "Comcast", "claude 2, codex 1", "hub.example.ts.net"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
@@ -397,12 +397,12 @@ func TestServiceAndLinger(t *testing.T) {
 	opts := baseOptions()
 	runner := opts.Runner.(*fakeRunner)
 	runner.outputs["systemctl --user is-active t3code-proxy.service"] = "inactive\n"
-	runner.outputs["loginctl show-user daniel --property=Linger"] = "Linger=no\n"
-	delete(opts.FS.(mapFS).m, "var/lib/systemd/linger/daniel")
+	runner.outputs["loginctl show-user fixture-user --property=Linger"] = "Linger=no\n"
+	delete(opts.FS.(mapFS).m, "var/lib/systemd/linger/fixture-user")
 	if r := resultByName(t, opts, "service"); r.Status != StatusWarn {
 		t.Fatalf("service: %+v", r)
 	}
-	if r := resultByName(t, opts, "linger"); r.Status != StatusWarn || !strings.Contains(r.Hint, "enable-linger daniel") {
+	if r := resultByName(t, opts, "linger"); r.Status != StatusWarn || !strings.Contains(r.Hint, "enable-linger fixture-user") {
 		t.Fatalf("linger: %+v", r)
 	}
 

@@ -21,6 +21,10 @@ logs
 conv
 config.yaml
 .env
+.env.*
+quota-history.db*
+web/src/features/quota/__fixtures__/live.local.json
+examples/plugin/*/go/go
 
 # Documentation
 docs
