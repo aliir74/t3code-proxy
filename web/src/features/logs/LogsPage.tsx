@@ -317,7 +317,8 @@ export function LogsPage() {
   );
   const setLogState: Dispatch<SetStateAction<LogState>> = (update) => {
     const next = typeof update === 'function' ? update(logState) : update;
-    setVisibleCount(next.buffer.length - next.visibleFrom);
+    // Follow can be pressed before the first page arrives. Keep room for new lines.
+    setVisibleCount(Math.max(INITIAL_DISPLAY_LINES, next.buffer.length - next.visibleFrom));
   };
   useEffect(() => {
     setVisibleCount(INITIAL_DISPLAY_LINES);
@@ -342,6 +343,7 @@ export function LogsPage() {
     pendingLines,
     historyEvicted,
   } = useLogScroller({
+    active: activeTab === 'logs',
     logState,
     setLogState,
     bufferStart: logBuffer.bufferStart,

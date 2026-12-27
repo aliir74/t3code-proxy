@@ -35,6 +35,8 @@ export function applyLogPage(
 ): LogBuffer {
   const append = Boolean(requestedCursor) && !response.cursorReset;
   const incoming = response.lines;
+  // Keep memoized parsing and filters intact on an idle cursor poll.
+  if (append && incoming.length === 0 && response.nextCursor === current.cursor) return current;
   const buffer = append ? [...current.buffer, ...incoming] : [...incoming];
   let textUnits =
     (append ? current.textUnits : 0) + incoming.reduce((n, line) => n + line.length + 1, 0);

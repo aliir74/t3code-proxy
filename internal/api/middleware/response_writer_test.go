@@ -644,6 +644,36 @@ func TestFinalizeLogsUnrouted404WhenUpstreamEvidenceOrPanicExists(t *testing.T) 
 	})
 }
 
+func TestImplicitSSEWritesUseStreamingRequestLog(t *testing.T) {
+	for _, asString := range []bool{false, true} {
+		t.Run(fmt.Sprintf("string=%t", asString), func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			logger := &spyRequestLogger{}
+			writer := NewResponseWriterWrapper(c.Writer, logger, &RequestInfo{URL: "/v1/responses"})
+			writer.Header().Set("Content-Type", "text/event-stream")
+			const event = "data: token\n\n"
+			if asString {
+				_, _ = writer.WriteString(event)
+			} else {
+				_, _ = writer.Write([]byte(event))
+			}
+			if err := writer.Finalize(c); err != nil {
+				t.Fatal(err)
+			}
+			if recorder.Code != http.StatusOK || recorder.Body.String() != event {
+				t.Fatalf("unexpected response %d %q", recorder.Code, recorder.Body.String())
+			}
+			if logger.lastStreamWriter == nil || !logger.lastStreamWriter.closed {
+				t.Fatal("implicit 200 did not produce a streaming request log")
+			}
+			if writer.body.Len() != 0 {
+				t.Fatal("SSE response was buffered")
+			}
+		})
+	}
+}
+
 // headerCommitWriter adds a header while committing, like the trace and body-tracking writers.
 type headerCommitWriter struct {
 	gin.ResponseWriter

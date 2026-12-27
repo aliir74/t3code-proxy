@@ -103,9 +103,13 @@ func (w *ResponseWriterWrapper) Write(data []byte) (int, error) {
 	// Ensure headers are captured before first write
 	// This is critical because Write() may trigger WriteHeader() internally
 	w.ensureHeadersCaptured()
+	committed := w.ResponseWriter.Written()
 
 	// CRITICAL: Write to client first (zero latency)
 	n, err := w.ResponseWriter.Write(data)
+	if !committed {
+		w.startImplicitStreamLog()
+	}
 
 	// THEN: Handle logging based on response type
 	if w.isStreaming && w.chunkChannel != nil {
@@ -191,9 +195,13 @@ func (w *ResponseWriterWrapper) shouldBufferResponseBody() bool {
 func (w *ResponseWriterWrapper) WriteString(data string) (int, error) {
 	w.closeConnectionIfRequestBodyUnconsumed(w.effectiveStatusCode())
 	w.ensureHeadersCaptured()
+	committed := w.ResponseWriter.Written()
 
 	// CRITICAL: Write to client first (zero latency)
 	n, err := w.ResponseWriter.WriteString(data)
+	if !committed {
+		w.startImplicitStreamLog()
+	}
 
 	// THEN: Capture for logging
 	if w.isStreaming && w.chunkChannel != nil {
@@ -230,6 +238,24 @@ func (w *ResponseWriterWrapper) WriteHeader(statusCode int) {
 	// Capture response headers using the new method
 	w.captureCurrentHeaders()
 
+	w.prepareStreamingLog(statusCode)
+
+	// Call original WriteHeader
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+// startImplicitStreamLog opens the streaming log of a handler that sends events without calling
+// WriteHeader. It runs after the first write, because opening the log may touch the disk.
+func (w *ResponseWriterWrapper) startImplicitStreamLog() {
+	if w.streamWriter != nil || !strings.Contains(w.ResponseWriter.Header().Get("Content-Type"), "text/event-stream") {
+		return
+	}
+	w.firstChunkTimestamp = time.Now()
+	w.prepareStreamingLog(w.effectiveStatusCode())
+}
+
+// prepareStreamingLog detects a streaming response and opens its log once.
+func (w *ResponseWriterWrapper) prepareStreamingLog(statusCode int) {
 	// Detect streaming based on Content-Type
 	contentType := w.ResponseWriter.Header().Get("Content-Type")
 	w.isStreaming = w.detectStreaming(contentType) || w.streamWriter != nil
@@ -265,9 +291,6 @@ func (w *ResponseWriterWrapper) WriteHeader(statusCode int) {
 			_ = w.streamWriter.WriteStatus(statusCode, w.headers)
 		}
 	}
-
-	// Call original WriteHeader
-	w.ResponseWriter.WriteHeader(statusCode)
 }
 
 // ensureHeadersCaptured refreshes the captured headers until the response is committed.

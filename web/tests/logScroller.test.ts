@@ -5,10 +5,13 @@ import {
   getLogAnchorAdjustment,
 } from '../src/features/logs/hooks/useLogScroller';
 
+const findAnchor = (rows: Array<{ id: number; offset: number; bottom: number }>) =>
+  findVisibleLogAnchor(rows.length, (index) => rows[index]);
+
 describe('log scroll anchors', () => {
   test('captures a partially visible row using its original, sparse stream ID', () => {
     expect(
-      findVisibleLogAnchor([
+      findAnchor([
         { id: 101, offset: -40, bottom: 0 },
         { id: 207, offset: -8, bottom: 12 },
         { id: 509, offset: 12, bottom: 32 },
@@ -36,7 +39,7 @@ describe('log scroll anchors', () => {
     const rows = [{ id: 509, offset: -8, bottom: 12 }];
     expect(getLogAnchorAdjustment({ id: 207, offset: -8 }, rows)).toBeNull();
     expect(getLogAnchorAdjustment({ id: 509, offset: -8 }, rows)).toBe(0);
-    expect(findVisibleLogAnchor([])).toBeNull();
+    expect(findAnchor([])).toBeNull();
   });
 });
 
@@ -58,4 +61,15 @@ describe('pending filtered log lines', () => {
     expect(countPendingLogLines([], 207)).toBe(0);
     expect(countPendingLogLines([101, 207], null)).toBe(0);
   });
+});
+
+test('locates a partially visible row without measuring every row on scroll', () => {
+  let reads = 0;
+  const anchor = findVisibleLogAnchor(10000, (id) => {
+    reads++;
+    const offset = id * 20 - 199976;
+    return { id, offset, bottom: offset + 20 };
+  });
+  expect(anchor).toEqual({ id: 9998, offset: -16 });
+  expect(reads).toBeLessThan(20);
 });

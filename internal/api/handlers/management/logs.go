@@ -123,7 +123,7 @@ func (h *Handler) GetLogs(c *gin.Context) {
 	if latest == 0 || latest < cutoff {
 		latest = cutoff
 	}
-	nextCursor, errCursor := cursorForLatestLogFile(files, latest)
+	nextCursor, errCursor := acc.position.cursor(latest)
 	if errCursor != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to prepare log cursor: %v", errCursor)})
 		return
@@ -526,13 +526,32 @@ func (h *Handler) collectLogFiles(dir string) ([]string, error) {
 	return paths, nil
 }
 
+// logReadPosition records the last complete line we actually scanned.
+// Rechecking EOF after the scan would skip concurrent appends.
+type logReadPosition struct {
+	path   string
+	offset int64
+}
+
+func (p logReadPosition) cursor(latest int64) (string, error) {
+	if p.path == "" {
+		return "", nil
+	}
+	raw, err := newLogCursor(p.path, p.offset, latest)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return raw, err
+}
+
 type logAccumulator struct {
-	cutoff  int64
-	limit   int
-	lines   []string
-	total   int
-	latest  int64
-	include bool
+	position logReadPosition
+	cutoff   int64
+	limit    int
+	lines    []string
+	total    int
+	latest   int64
+	include  bool
 }
 
 func newLogAccumulator(cutoff int64, limit int) *logAccumulator {
@@ -559,7 +578,17 @@ func (acc *logAccumulator) consumeFile(path string) error {
 		_ = file.Close()
 	}()
 
+	acc.position = logReadPosition{path: path}
 	scanner := bufio.NewScanner(file)
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		// Legacy reads return the trailing fragment, but the next poll must
+		// resume at its start. Count raw bytes so CRLF offsets stay exact.
+		if advance > 0 && data[advance-1] == '\n' {
+			acc.position.offset += int64(advance)
+		}
+		return advance, token, err
+	})
 	buf := make([]byte, 0, logScannerInitialBuffer)
 	scanner.Buffer(buf, logScannerMaxBuffer)
 	for scanner.Scan() {
@@ -649,6 +678,7 @@ func tailLogFiles(files []string, limit int, fallbackLatest int64) (logReadResul
 		lines:  []string{},
 		latest: fallbackLatest,
 	}
+	var position logReadPosition
 	for i := len(files) - 1; i >= 0; i-- {
 		remaining := 0
 		if limit > 0 {
@@ -664,6 +694,9 @@ func tailLogFiles(files []string, limit int, fallbackLatest int64) (logReadResul
 			}
 			return logReadResult{}, errRead
 		}
+		if position.path == "" {
+			position = logReadPosition{path: files[i], offset: read.endOffset}
+		}
 		if len(read.lines) == 0 {
 			continue
 		}
@@ -672,7 +705,7 @@ func tailLogFiles(files []string, limit int, fallbackLatest int64) (logReadResul
 			result.latest = read.latest
 		}
 	}
-	nextCursor, errCursor := cursorForLatestLogFile(files, result.latest)
+	nextCursor, errCursor := position.cursor(result.latest)
 	if errCursor != nil {
 		return logReadResult{}, errCursor
 	}
@@ -733,27 +766,6 @@ func tailStartOffset(path string, boundary int64, limit int) (int64, error) {
 		}
 	}
 	return 0, nil
-}
-
-func cursorForLatestLogFile(files []string, latest int64) (string, error) {
-	for i := len(files) - 1; i >= 0; i-- {
-		boundary, errBoundary := completeLogBoundary(files[i])
-		if errBoundary != nil {
-			if errors.Is(errBoundary, os.ErrNotExist) {
-				continue
-			}
-			return "", errBoundary
-		}
-		cursor, errCursor := newLogCursor(files[i], boundary, latest)
-		if errCursor != nil {
-			if errors.Is(errCursor, os.ErrNotExist) {
-				continue
-			}
-			return "", errCursor
-		}
-		return cursor, nil
-	}
-	return "", nil
 }
 
 func readLogFilesFromCursor(logDir string, files []string, raw string, limit int) (logReadResult, bool, error) {
@@ -1137,7 +1149,7 @@ func writeFileRange(dst io.Writer, file *os.File, start, length int64) error {
 	if length <= 0 {
 		return nil
 	}
-	buf := make([]byte, 32*1024)
+	buf := make([]byte, minInt64(length, logCursorFingerprintMax))
 	pos := start
 	remaining := length
 	for remaining > 0 {
@@ -1186,11 +1198,14 @@ func readCompleteLogLines(path string, offset, maxOffset int64, limit int) (comp
 		return completeLogRead{}, fmt.Errorf("invalid log offset")
 	}
 
-	reader := io.NewSectionReader(file, offset, maxOffset-offset)
 	result := completeLogRead{
 		lines:     []string{},
 		endOffset: offset,
 	}
+	if offset == maxOffset {
+		return result, nil
+	}
+	reader := io.NewSectionReader(file, offset, maxOffset-offset)
 	currentOffset := offset
 	buf := make([]byte, 32*1024)
 	line := make([]byte, 0, logScannerInitialBuffer)
@@ -1381,12 +1396,10 @@ func timestampRotationOrder(name string) (int64, bool) {
 	if clean == "" {
 		return 0, false
 	}
-	if idx := strings.IndexByte(clean, '.'); idx != -1 {
-		clean = clean[:idx]
-	}
+	// time.Parse accepts Lumberjack's fractional seconds even without them in the layout.
 	parsed, err := time.ParseInLocation("2006-01-02T15-04-05", clean, time.Local)
 	if err != nil {
 		return 0, false
 	}
-	return math.MaxInt64 - parsed.Unix(), true
+	return math.MaxInt64 - parsed.UnixMilli(), true
 }
