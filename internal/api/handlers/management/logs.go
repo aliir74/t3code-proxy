@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/rune-oai/t3code-proxy/internal/config"
 	"github.com/rune-oai/t3code-proxy/internal/logging"
 )
 
@@ -42,16 +43,17 @@ func (h *Handler) GetLogs(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
 		return
 	}
-	if h.cfg == nil {
+	settings := h.logSettings()
+	if !settings.configured {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	if !h.cfg.LoggingToFile {
+	if !settings.loggingToFile {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "logging to file disabled"})
 		return
 	}
 
-	logDir := h.logDirectory()
+	logDir := settings.directory
 	if strings.TrimSpace(logDir) == "" {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "log directory not configured"})
 		return
@@ -137,16 +139,17 @@ func (h *Handler) DeleteLogs(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
 		return
 	}
-	if h.cfg == nil {
+	settings := h.logSettings()
+	if !settings.configured {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	if !h.cfg.LoggingToFile {
+	if !settings.loggingToFile {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "logging to file disabled"})
 		return
 	}
 
-	dir := h.logDirectory()
+	dir := settings.directory
 	if strings.TrimSpace(dir) == "" {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "log directory not configured"})
 		return
@@ -199,16 +202,17 @@ func (h *Handler) GetRequestErrorLogs(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
 		return
 	}
-	if h.cfg == nil {
+	settings := h.logSettings()
+	if !settings.configured {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	if h.cfg.RequestLog {
+	if settings.requestLog {
 		c.JSON(http.StatusOK, gin.H{"files": []any{}})
 		return
 	}
 
-	dir := h.logDirectory()
+	dir := settings.directory
 	if strings.TrimSpace(dir) == "" {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "log directory not configured"})
 		return
@@ -236,7 +240,7 @@ func (h *Handler) GetRequestErrorLogs(c *gin.Context) {
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasPrefix(name, "error-") || !strings.HasSuffix(name, ".log") {
+		if !strings.HasPrefix(name, "error-") || !strings.HasSuffix(name, ".log") || logging.RedactDiagnosticLine(name) != name {
 			continue
 		}
 		info, errInfo := entry.Info()
@@ -251,7 +255,12 @@ func (h *Handler) GetRequestErrorLogs(c *gin.Context) {
 		})
 	}
 
-	sort.Slice(files, func(i, j int) bool { return files[i].Modified > files[j].Modified })
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].Modified == files[j].Modified {
+			return files[i].Name < files[j].Name
+		}
+		return files[i].Modified > files[j].Modified
+	})
 
 	c.JSON(http.StatusOK, gin.H{"files": files})
 }
@@ -263,12 +272,13 @@ func (h *Handler) GetRequestLogByID(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
 		return
 	}
-	if h.cfg == nil {
+	settings := h.logSettings()
+	if !settings.configured {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
 
-	dir := h.logDirectory()
+	dir := settings.directory
 	if strings.TrimSpace(dir) == "" {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "log directory not configured"})
 		return
@@ -305,7 +315,7 @@ func (h *Handler) GetRequestLogByID(c *gin.Context) {
 			continue
 		}
 		name := entry.Name()
-		if strings.HasSuffix(name, suffix) {
+		if strings.HasSuffix(name, suffix) && logging.RedactDiagnosticLine(name) == name {
 			info, errInfo := entry.Info()
 			if errInfo != nil {
 				if matchedFile == "" {
@@ -337,21 +347,7 @@ func (h *Handler) GetRequestLogByID(c *gin.Context) {
 		return
 	}
 
-	info, errStat := os.Stat(fullPath)
-	if errStat != nil {
-		if os.IsNotExist(errStat) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "log file not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to read log file: %v", errStat)})
-		return
-	}
-	if info.IsDir() {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log file"})
-		return
-	}
-
-	c.FileAttachment(fullPath, matchedFile)
+	serveLogDiagnostic(c, fullPath, matchedFile)
 }
 
 type logFileMeta struct {
@@ -432,12 +428,13 @@ func (h *Handler) DownloadRequestErrorLog(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
 		return
 	}
-	if h.cfg == nil {
+	settings := h.logSettings()
+	if !settings.configured {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
 
-	dir := h.logDirectory()
+	dir := settings.directory
 	if strings.TrimSpace(dir) == "" {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "log directory not configured"})
 		return
@@ -448,7 +445,7 @@ func (h *Handler) DownloadRequestErrorLog(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log file name"})
 		return
 	}
-	if !strings.HasPrefix(name, "error-") || !strings.HasSuffix(name, ".log") {
+	if !strings.HasPrefix(name, "error-") || !strings.HasSuffix(name, ".log") || logging.RedactDiagnosticLine(name) != name {
 		c.JSON(http.StatusNotFound, gin.H{"error": "log file not found"})
 		return
 	}
@@ -465,31 +462,29 @@ func (h *Handler) DownloadRequestErrorLog(c *gin.Context) {
 		return
 	}
 
-	info, errStat := os.Stat(fullPath)
-	if errStat != nil {
-		if os.IsNotExist(errStat) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "log file not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to read log file: %v", errStat)})
-		return
-	}
-	if info.IsDir() {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log file"})
-		return
-	}
-
-	c.FileAttachment(fullPath, name)
+	serveLogDiagnostic(c, fullPath, name)
 }
 
-func (h *Handler) logDirectory() string {
-	if h == nil {
-		return ""
+type logSettings struct {
+	configured, loggingToFile, requestLog bool
+	directory                             string
+}
+
+// Snapshot the flags and directory together. Directory resolution may touch
+// the filesystem and must run outside the config lock.
+func (h *Handler) logSettings() logSettings {
+	h.mu.Lock()
+	if h.cfg == nil {
+		h.mu.Unlock()
+		return logSettings{}
 	}
-	if h.logDir != "" {
-		return h.logDir
+	settings := logSettings{true, h.cfg.LoggingToFile, h.cfg.RequestLog, h.logDir}
+	authDir := h.cfg.AuthDir
+	h.mu.Unlock()
+	if settings.directory == "" {
+		settings.directory = logging.ResolveLogDirectory(&config.Config{AuthDir: authDir})
 	}
-	return logging.ResolveLogDirectory(h.cfg)
+	return settings
 }
 
 func (h *Handler) collectLogFiles(dir string) ([]string, error) {
@@ -661,6 +656,10 @@ func writeLogsResponse(c *gin.Context, lines []string, lineCount int, latest int
 	if lines == nil {
 		lines = []string{}
 	}
+	for i, line := range lines {
+		lines[i] = logging.RedactDiagnosticLine(line)
+	}
+	c.Header("Cache-Control", "no-store")
 	payload := gin.H{
 		"lines":            lines,
 		"line-count":       lineCount,
