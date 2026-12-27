@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"go.etcd.io/bbolt"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -130,5 +132,38 @@ func TestStoreDigest(t *testing.T) {
 	}
 	if got, errDigest = store.digest(first, second+1, 1, hidden); errDigest != nil || got != nil {
 		t.Fatalf("digest of samples a full read thins out = %+v, %v", got, errDigest)
+	}
+}
+
+func TestHistorySkipsDamagedRecords(t *testing.T) {
+	store := openTestStore(t)
+	if err := store.put(record{Sample: Sample{T: 1, AuthIndex: "a", Windows: map[string]Window{"weekly": {UsedPercent: 0}}}, Plan: "pro"}); err != nil {
+		t.Fatal(err)
+	}
+	err := store.db.Update(func(tx *bbolt.Tx) error {
+		for i, body := range []string{
+			`{"t":2,"auth_index":"b","plan":"other"}`,
+			`{"t":999,"auth_index":"a","plan":"wrong-time"}`,
+			`{"t":4,"auth_index":"a","windows":{"weekly":{"period_hours":168}}}`,
+			`{"t":5,"auth_index":"a","windows":{"weekly":{"used_percent":null}}}`,
+			`{"t":6,"auth_index":"a","windows":`,
+		} {
+			if errPut := tx.Bucket(samplesBucket).Put(sampleKey(int64(i+2), "a"), []byte(body)); errPut != nil {
+				return errPut
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := collect(t, store, 1, 6); len(got) != 1 || got[0].T != 1 || len(got[0].Windows) != 1 {
+		t.Fatalf("range = %+v", got)
+	}
+	if latest, errLatest := store.latest(map[string]int64{"a": 1}, 6); errLatest != nil || len(latest) != 1 || latest["a"].T != 1 {
+		t.Fatalf("latest = %+v, %v", latest, errLatest)
+	}
+	if plans := store.latestPlans(10); len(plans) != 1 || plans["a"] != "pro" {
+		t.Fatalf("plans = %+v", plans)
 	}
 }

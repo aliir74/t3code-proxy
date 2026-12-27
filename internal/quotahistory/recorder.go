@@ -448,6 +448,11 @@ func (r *Recorder) sample(ctx context.Context, auth *coreauth.Auth) record {
 		poll = (*Recorder).fetchPlugin
 	}
 	windows, plan, errFetch := poll(r, ctx, auth)
+	// A successful HTTP response with no usable counters is a failed poll.
+	// Keep the last good reading, including its timestamp, until the next one.
+	if errFetch == nil && len(windows) == 0 && (providerOf(auth) == "claude" || providerOf(auth) == "codex") {
+		errFetch = errEmptyPayload
+	}
 	if errFetch != nil {
 		rec.Error = errFetch.Error()
 		log.Debugf("quota-history: %s auth %s: %s", providerOf(auth), auth.Index, rec.Error)

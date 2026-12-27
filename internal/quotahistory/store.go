@@ -105,6 +105,35 @@ func (s *Store) put(rec record) error {
 	})
 }
 
+// A damaged row must not move a reading to another account or outside the
+// requested time range. All history readers use the same identity check.
+func decodeRecord(key, value []byte) (record, bool) {
+	var rec record
+	if len(key) <= 8 || json.Unmarshal(value, &rec) != nil {
+		return record{}, false
+	}
+	return rec, rec.T > 0 && uint64(rec.T) == binary.BigEndian.Uint64(key[:8]) && rec.AuthIndex == string(key[8:])
+}
+
+// UnmarshalJSON rejects a missing or null counter instead of turning it into
+// a full allowance. A real zero and spending above 100% are both valid.
+func (w *Window) UnmarshalJSON(data []byte) error {
+	type plain Window
+	var raw struct {
+		plain
+		Used *float64 `json:"used_percent"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Used == nil || *raw.Used < 0 {
+		return errEmptyPayload
+	}
+	*w = Window(raw.plain)
+	w.UsedPercent = *raw.Used
+	return nil
+}
+
 // scan calls fn for every record with since <= t <= until in time order.
 func (s *Store) scan(since, until int64, fn func(record)) (err error) {
 	defer catchDamage(&err)()
@@ -112,8 +141,8 @@ func (s *Store) scan(since, until int64, fn func(record)) (err error) {
 		c := tx.Bucket(samplesBucket).Cursor()
 		untilKey := timeKey(until)
 		for k, v := c.Seek(timeKey(since)); k != nil && bytes.Compare(k[:min(8, len(k))], untilKey) <= 0; k, v = c.Next() {
-			var rec record
-			if errUnmarshal := json.Unmarshal(v, &rec); errUnmarshal != nil {
+			rec, ok := decodeRecord(k, v)
+			if !ok {
 				continue
 			}
 			fn(rec)
@@ -178,8 +207,8 @@ func (s *Store) latestPlans(maxRecords int) map[string]string {
 		seen := 0
 		for k, v := c.Last(); k != nil && seen < maxRecords; k, v = c.Prev() {
 			seen++
-			var rec record
-			if errUnmarshal := json.Unmarshal(v, &rec); errUnmarshal != nil || rec.Plan == "" {
+			rec, ok := decodeRecord(k, v)
+			if !ok || rec.Plan == "" {
 				continue
 			}
 			if _, known := plans[rec.AuthIndex]; !known {
