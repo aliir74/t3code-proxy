@@ -12,6 +12,7 @@ import {
   CODEX_SUBSCRIPTION_URL,
   CODEX_USAGE_URL,
   normalizeCodexResetCreditsPayload,
+  formatInstantShort,
   parseCodexUsagePayload,
 } from '@/utils/quota';
 
@@ -80,6 +81,36 @@ describe('Codex current usage payload', () => {
     ]);
     expect(windows.map(({ usedPercent }) => usedPercent)).toEqual([1, 0]);
     expect(windows[1]?.labelParams).toEqual({ name: 'GPT-5.3-Codex-Spark' });
+  });
+
+  test('the absolute label and countdown agree across reset encodings', () => {
+    const ms = Date.UTC(2026, 11, 22, 16);
+    for (const reset_at of [ms / 1000, String(ms), new Date(ms).toISOString()]) {
+      const [window] = buildCodexQuotaWindows(
+        {
+          rate_limit: { primary_window: { used_percent: 32, reset_at, reset_after_seconds: 60 } },
+        },
+        t
+      );
+      expect(window.resetAtMs).toBe(ms);
+      expect(window.resetLabel).toBe(formatInstantShort(ms));
+    }
+  });
+
+  test('an invalid absolute reset falls back to the countdown, rejecting overflow', () => {
+    const [primary, secondary] = buildCodexQuotaWindows(
+      {
+        rate_limit: {
+          primary_window: { reset_at: '0', reset_after_seconds: 3600 },
+          secondary_window: { reset_at: 1e18, reset_after_seconds: 1e30 },
+        },
+      },
+      t
+    );
+    expect(primary.resetAtMs!).toBeGreaterThan(Date.now());
+    expect(primary.resetLabel).toBe(formatInstantShort(primary.resetAtMs!));
+    expect(secondary.resetAtMs).toBeNull();
+    expect(secondary.resetLabel).toBe('-');
   });
 
   test('shows reset support when total credits remain but none currently apply', () => {

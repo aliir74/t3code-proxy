@@ -693,7 +693,8 @@ export function remainingAt(track: AccountTrack, t: number): number {
   const index = lastIndexAtOrBefore(track.points, t);
   if (index < 0) return track.points[0].remaining;
   const point = track.points[index];
-  if (point.resetsAt !== null && point.resetsAt <= t) return 100;
+  // A deadline already expired when sampled cannot supersede that reading.
+  if (point.resetsAt !== null && point.resetsAt > point.t && point.resetsAt <= t) return 100;
   return point.remaining;
 }
 
@@ -1205,7 +1206,10 @@ function learnShortWindow(
   }
   return {
     ratio: weekly / short,
-    remaining: window.resetsAt !== null && window.resetsAt <= now ? 100 : 100 - window.usedPercent,
+    remaining:
+      window.resetsAt !== null && window.resetsAt > last.t && window.resetsAt <= now
+        ? 100
+        : 100 - window.usedPercent,
     nextReset,
     periodMs: 5 * HOUR_MS,
   };

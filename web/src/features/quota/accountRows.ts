@@ -109,7 +109,7 @@ export function readWindow(
     const window = sample.windows[key];
     if (!window || window.usedPercent == null) continue;
     if (latestReading - sample.t > RETIRED_WINDOW_MS) return null;
-    const passed = window.resetsAt !== null && window.resetsAt <= now;
+    const passed = window.resetsAt !== null && window.resetsAt > sample.t && window.resetsAt <= now;
     return {
       remaining: passed ? 100 : Math.min(100, Math.max(0, 100 - window.usedPercent)),
       resetsAt: nextResetAfter(window.resetsAt, window.periodHours, now),

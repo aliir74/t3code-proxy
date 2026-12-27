@@ -40,7 +40,8 @@ export function parseUnixToMs(value: unknown): number | null {
   const numeric =
     typeof value === 'number' ? value : typeof value === 'string' ? Number(value.trim()) : NaN;
   if (!Number.isFinite(numeric) || numeric <= 0) return null;
-  return numeric < 1e11 ? numeric * 1000 : numeric;
+  const ms = numeric < 1e11 ? numeric * 1000 : numeric;
+  return Number.isFinite(new Date(ms).getTime()) ? ms : null;
 }
 
 /** Seconds-from-now to an absolute instant, relative to `now`. */
@@ -48,21 +49,24 @@ export function parseOffsetSecondsToMs(value: unknown, now: number): number | nu
   const numeric =
     typeof value === 'number' ? value : typeof value === 'string' ? Number(value.trim()) : NaN;
   if (!Number.isFinite(numeric) || numeric <= 0) return null;
-  return now + numeric * 1000;
+  const ms = now + numeric * 1000;
+  return Number.isFinite(new Date(ms).getTime()) ? ms : null;
 }
 
 /**
- * First reset instant found among `candidates`, trying ISO then Unix.
+ * First reset instant found among `candidates`, accepting ISO and Unix.
  *
  * Providers disagree about both key names and encodings, and some send several
  * of them; taking the first parseable one keeps that mess in one place.
  */
 export function resolveResetMs(candidates: readonly unknown[]): number | null {
   for (const candidate of candidates) {
-    const iso = parseIsoToMs(candidate);
-    if (iso !== null) return iso;
-    const unix = parseUnixToMs(candidate);
-    if (unix !== null) return unix;
+    // Date.parse can interpret numeric strings like "0" as a calendar year.
+    const ms =
+      typeof candidate === 'string' && Number.isNaN(Number(candidate))
+        ? parseIsoToMs(candidate)
+        : parseUnixToMs(candidate);
+    if (ms !== null && ms > 0) return ms;
   }
   return null;
 }

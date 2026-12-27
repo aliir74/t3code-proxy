@@ -102,6 +102,27 @@ describe('early weekly refills', () => {
     expect(bars.map((bar) => bar.remaining)).toEqual([17, 94, 100]);
   });
 
+  test('a repeated expired deadline cannot overwrite newer reported usage', () => {
+    const history = recorded(refill);
+    history.samples[0].windows.seven_day.resetsAt = refill;
+    history.samples[1].windows.seven_day.resetsAt = refill;
+    const [week] = buildResetLanes(history, { now });
+    expect(week.observed).toEqual([{ at: refill, unspent: 17 }]);
+    expect(week.remaining).toBe(94);
+    expect(buildPoolView(history, options).current).toBe(94);
+  });
+
+  test('invalid dates are not interpreted as refills or scheduled resets', () => {
+    for (const value of [0, -1, '0', 1e18]) {
+      const history = normalizeQuotaHistory({
+        samples: [
+          { t: now, auth_index: 'a', windows: { weekly: { used_percent: 88, resets_at: value } } },
+        ],
+      });
+      expect(history.samples[0].windows.weekly.resetsAt).toBeNull();
+    }
+  });
+
   test('an undone Antigravity spike is absent in both views', () => {
     const history = recorded(now + 160 * H, 'antigravity');
     history.samples[4].windows.seven_day = {
