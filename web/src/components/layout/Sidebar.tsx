@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { FOCUSABLE_SELECTOR } from '@/components/ui/scrollLock';
 import { IconButton } from '@/components/ui/Button';
 import { IconPanelLeft, IconX } from '@/components/ui/icons';
 import { BRAND_LOGO_URI, BRAND_NAME } from '@/assets/brandLogo';
@@ -38,15 +39,22 @@ export function Sidebar({
   const hiddenDrawer = isMobile && !drawerOpen;
 
   // Drawer: move focus in on open, close on Escape.
+  const modal = isMobile && drawerOpen;
   useEffect(() => {
-    if (!isMobile || !drawerOpen) return;
-    asideRef.current?.querySelector<HTMLElement>('.nav-item')?.focus();
+    if (!modal) return;
+    const drawer = asideRef.current;
+    const target =
+      drawer?.querySelector<HTMLElement>('[aria-current="page"]') ??
+      drawer?.querySelector<HTMLElement>('.sidebar-brand-action');
+    target?.focus({ preventScroll: true });
+    // On the document, so it still works after a tap on blank space drops focus.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !document.querySelector('dialog[open]')) onCloseDrawer();
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (!document.querySelector('dialog[open]')) onCloseDrawer();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen, isMobile, onCloseDrawer]);
+  }, [modal, onCloseDrawer]);
 
   const collapseLabel = `${collapsed ? t('sidebar.expand') : t('sidebar.collapse')} (${shortcut})`;
 
@@ -57,6 +65,30 @@ export function Sidebar({
       className={`app-sidebar${collapsed ? ' collapsed' : ''}${drawerOpen ? ' open' : ''}`}
       aria-label={t('sidebar.label')}
       inert={hiddenDrawer || undefined}
+      role={modal ? 'dialog' : undefined}
+      aria-modal={modal || undefined}
+      onKeyDown={(event) => {
+        const drawer = event.currentTarget;
+        // A nested page finder or portalled menu owns its own keys.
+        if (
+          !modal ||
+          event.defaultPrevented ||
+          !drawer.contains(event.target as Node) ||
+          drawer.querySelector('dialog[open]')
+        )
+          return;
+        if (event.key === 'Tab') {
+          const controls = Array.from(
+            drawer.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+          ).filter((item) => item.tabIndex >= 0 && item.getClientRects().length > 0);
+          const first = controls[0];
+          const last = controls[controls.length - 1];
+          if (event.target === (event.shiftKey ? first : last)) {
+            event.preventDefault();
+            (event.shiftKey ? last : first)?.focus();
+          }
+        }
+      }}
     >
       <div className="sidebar-brand">
         <img src={BRAND_LOGO_URI} alt="" className="sidebar-brand-logo" width={24} height={24} />

@@ -1104,8 +1104,19 @@ export function QuotaPage() {
       />
 
       {error && (
-        <div className="error-box" role="alert">
-          {t('quota_overview.list_failed', { message: error })}
+        <div className={`error-box ${styles.listError}`} role="alert">
+          <span>{t('quota_overview.list_failed', { message: error })}</span>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={disableControls}
+            onClick={() => {
+              document.getElementById('main-content')?.focus({ preventScroll: true });
+              void loadFiles();
+            }}
+          >
+            {t('common.retry')}
+          </Button>
         </div>
       )}
 
@@ -1123,6 +1134,7 @@ export function QuotaPage() {
 
       {noAccounts && (
         <EmptyState
+          announce
           title={t('quota_overview.empty_title')}
           description={t('quota_overview.empty_desc')}
           action={
@@ -1407,6 +1419,7 @@ export function QuotaPage() {
             <Skeleton height={44 + 41 * Math.min(stockTabEntries.length, 4)} rounded={8} />
           ) : isSearchEmpty ? (
             <EmptyState
+              announce
               title={t('quota_management.search_empty_title')}
               description={t('quota_management.search_empty_desc')}
               action={

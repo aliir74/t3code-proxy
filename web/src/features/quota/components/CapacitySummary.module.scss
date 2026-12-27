@@ -191,3 +191,13 @@
     justify-content: flex-end;
   }
 }
+
+// Leave the full provider name and window readable on the smallest phones.
+@media (max-width: 360px) {
+  .columns,
+  .panel .row {
+    grid-template-columns: minmax(98px, 1.1fr) minmax(0, 1fr) 62px;
+    padding-inline: var(--space-2);
+    column-gap: var(--space-1);
+  }
+}

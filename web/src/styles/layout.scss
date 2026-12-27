@@ -433,18 +433,12 @@
     z-index: $z-dropdown;
     width: min(280px, calc(100vw - 48px));
     transform: translateX(-100%);
-    visibility: hidden;
-    transition:
-      transform var(--duration) var(--ease-out),
-      visibility 0s linear var(--duration);
+    // Closed, the drawer is inert. Hiding it with visibility too would delay focus on open.
+    transition: transform var(--duration) var(--ease-out);
 
     &.open {
       transform: none;
-      visibility: visible;
       box-shadow: var(--shadow-popover);
-      transition:
-        transform var(--duration) var(--ease-out),
-        visibility 0s;
     }
   }
 }

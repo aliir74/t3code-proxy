@@ -3,6 +3,7 @@
  * span control the pools and the resets calendar share.
  */
 
+import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, IconButton } from '@/components/ui/Button';
 import { IconChevronLeft } from '@/components/ui/icons';
@@ -20,6 +21,7 @@ export interface SpanNavProps {
 
 export function SpanNav({ spanStart, spanEnd, isToday, onShift, onToday, locale }: SpanNavProps) {
   const { t } = useTranslation();
+  const later = useRef<HTMLButtonElement>(null);
   return (
     <div className={styles.nav} role="group" aria-label={t('quota_pool.range_label')}>
       <IconButton
@@ -28,7 +30,7 @@ export function SpanNav({ spanStart, spanEnd, isToday, onShift, onToday, locale 
         icon={<IconChevronLeft size={16} />}
         onClick={() => onShift(-1)}
       />
-      <span className={styles.range}>
+      <span className={styles.range} aria-live="polite" aria-atomic="true">
         {t('quota_pool.range', {
           start: formatMonthDay(spanStart, locale),
           end: formatMonthDay(spanEnd, locale),
@@ -36,6 +38,7 @@ export function SpanNav({ spanStart, spanEnd, isToday, onShift, onToday, locale 
       </span>
       <IconButton
         size="sm"
+        ref={later}
         aria-label={t('quota_pool.next_span')}
         icon={<IconChevronLeft size={16} className={styles.flip} />}
         onClick={() => onShift(1)}
@@ -45,7 +48,11 @@ export function SpanNav({ spanStart, spanEnd, isToday, onShift, onToday, locale 
       <Button
         variant="ghost"
         size="sm"
-        onClick={onToday}
+        onClick={() => {
+          // Today becomes hidden and disabled after activation.
+          later.current?.focus({ preventScroll: true });
+          onToday();
+        }}
         className={isToday ? styles.todayIdle : undefined}
         aria-hidden={isToday || undefined}
         tabIndex={isToday ? -1 : undefined}

@@ -1196,7 +1196,7 @@ function learnShortWindow(
   if (!key || !last) return;
   const window = last.windows[key];
   if (window.resetsAt === null || window.resetsAt <= last.t) return;
-  if (last !== samples.at(-1) && window.resetsAt <= now) return;
+  if (last !== samples[samples.length - 1] && window.resetsAt <= now) return;
   let weekly = 0;
   let short = 0;
   let pairs = 0;

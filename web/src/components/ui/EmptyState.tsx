@@ -3,6 +3,7 @@ import { IconInbox } from './icons';
 
 interface EmptyStateProps {
   title: string;
+  announce?: boolean;
   description?: ReactNode;
   /** One or two buttons; the main one may be `variant="primary"`. */
   action?: ReactNode;
@@ -12,11 +13,18 @@ interface EmptyStateProps {
 }
 
 /** Centred placeholder for an empty list, an unconfigured feature or a filter with no match. */
-export function EmptyState({ title, description, action, icon, className }: EmptyStateProps) {
+export function EmptyState({
+  title,
+  announce,
+  description,
+  action,
+  icon,
+  className,
+}: EmptyStateProps) {
   const resolvedIcon = icon === undefined ? <IconInbox size={16} /> : icon;
   return (
     <div className={className ? `empty-state ${className}` : 'empty-state'}>
-      <div className="empty-content">
+      <div className="empty-content" role={announce ? 'status' : undefined}>
         {resolvedIcon ? (
           <div className="empty-icon" aria-hidden="true">
             {resolvedIcon}
