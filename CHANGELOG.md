@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-27
+
+### Fixed
+
+- A background metadata save preserves newer sign-in requirements and credential versions.
+- In Home mode, a late update can no longer restore a removed account in a shared session.
+- SDK token-count callbacks can change translators without deadlocking the registry.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

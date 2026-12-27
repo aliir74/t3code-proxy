@@ -1,4 +1,4 @@
-# CLIProxyAPI review for v0.2.0
+# CLIProxyAPI review for v0.2.x
 
 The first t3code-proxy commit imported [CLIProxyAPI v8.0.72](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.0.72)
 into a separate Git history. GitHub's comparison counts every upstream commit, including the
@@ -29,6 +29,19 @@ Both published upstream advisories reviewed,
 and [GHSA-j4xx-x47j-7h54](https://github.com/router-for-me/CLIProxyAPI/security/advisories/GHSA-j4xx-x47j-7h54),
 list 8.0.45 as patched. The imported version is later. Local regression tests cover bounded
 request log decompression and incomplete request bodies.
+
+## Follow-up in v0.2.1
+
+A second pass compared production Go patches after normalizing the module path. A matching
+patch indicates shared code. A patch that still applies can also have an equivalent local
+implementation elsewhere. We reproduced three additional failures with regression tests
+before adapting the upstream fixes.
+
+| Upstream change | Regression test |
+| --- | --- |
+| [Preserve concurrent credential state](https://github.com/router-for-me/CLIProxyAPI/commit/fb522bb3ec29feb7c39fcfdf8376717a57c53920) | [Metadata saves](../sdk/cliproxy/auth/conductor_metadata_state_test.go) |
+| [Keep removed accounts out of Home sessions](https://github.com/router-for-me/CLIProxyAPI/commit/6902810ac5d743bdb3113619910f85e920db5634) | [Home account removal](../sdk/cliproxy/auth/conductor_home_remove_owner_test.go) |
+| [Release the registry lock before token counting](https://github.com/router-for-me/CLIProxyAPI/commit/2d1c17cc69f858cc298f47b81c6180ebe40c351b) | [Token-count callbacks](../sdk/translator/token_count_callback_test.go) |
 
 ## Reproduce the comparison
 

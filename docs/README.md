@@ -43,5 +43,4 @@ and T3 Code environments that reach the hub over Tailscale.
 
 - [Development](development.md): repository layout, Makefile targets, web panel loop, releases.
 - [Contributing](../CONTRIBUTING.md)
-
-- [Upstream review for v0.2.0](upstream-review.md) records the comparison range, fixes, and remaining differences.
+- [Upstream review for v0.2.x](upstream-review.md) records the comparison range, fixes, and remaining differences.
