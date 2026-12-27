@@ -194,7 +194,7 @@ func (s *ObjectTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (s
 		return "", fmt.Errorf("object store: create auth directory: %w", err)
 	}
 
-	if handled, errCodex := cliproxyauth.PersistCodexAuthFile(ctx, path, auth); handled {
+	if handled, errCodex := cliproxyauth.StageCodexAuthFile(ctx, path, auth); handled {
 		if errCodex != nil {
 			return "", errCodex
 		}
@@ -246,6 +246,7 @@ func (s *ObjectTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (s
 	if err = s.uploadAuth(ctx, path); err != nil {
 		return "", err
 	}
+	auth.CommitCodexRefresh()
 	return path, nil
 }
 

@@ -745,6 +745,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			}
 			result := Result{AuthID: auth.ID, Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts, AccessToken: authAccessTokenForRequest(execCtx, auth, pickOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch}
 			m.MarkResult(execCtx, result)
+			if isTOSViolationResultError(result.Error) || isRequestScopedError(errPrepare) {
+				return cliproxyexecutor.Response{}, wrapRequestStopError(errPrepare)
+			}
 			lastErr = errPrepare
 			continue
 		}
@@ -970,6 +973,9 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			}
 			result := Result{AuthID: auth.ID, Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: resultErrorFromError(errPrepare), Options: pickOpts, SkipQuotaObservation: true, AccessToken: authAccessTokenForRequest(execCtx, auth, pickOpts.Headers), RefreshToken: authRefreshToken(auth), CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch}
 			m.MarkResult(execCtx, result)
+			if isTOSViolationResultError(result.Error) || isRequestScopedError(errPrepare) {
+				return cliproxyexecutor.Response{}, wrapRequestStopError(errPrepare)
+			}
 			lastErr = errPrepare
 			continue
 		}
@@ -1348,6 +1354,12 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 				releaseAttempt()
 			} else {
 				m.MarkResult(execCtx, result)
+			}
+			if isTOSViolationResultError(result.Error) || isRequestScopedError(errPrepare) {
+				if selection != nil {
+					selection.End("request_stopped")
+				}
+				return nil, wrapRequestStopError(errPrepare)
 			}
 			lastErr = errPrepare
 			if homeMode {
@@ -1773,7 +1785,13 @@ func (m *Manager) prepareRequestAuth(ctx context.Context, executor ProviderExecu
 		return auth, nil
 	}
 
-	return m.PrepareRequestAuth(ctx, preparer, auth)
+	prepared, errPrepare := m.PrepareRequestAuth(ctx, preparer, auth)
+	if errPrepare != nil {
+		// Failure reporting needs the selected ID and epoch even if a
+		// concurrent removal left no prepared credential to return.
+		return auth, errPrepare
+	}
+	return prepared, nil
 }
 
 // PrepareRequestAuth prepares a registered credential using the same serialization
@@ -1788,27 +1806,15 @@ func (m *Manager) PrepareRequestAuth(ctx context.Context, preparer RequestAuthPr
 		return preparer.PrepareRequestAuth(ctx, auth.Clone())
 	}
 
-	var prepareMu *sync.Mutex
-	if strings.EqualFold(strings.TrimSpace(auth.Provider), "meta") {
-		// Meta also mints on 401 recovery. Serialize both paths per credential.
-		lockValue, _ := m.refreshLocks.LoadOrStore(id, &authRefreshLock{})
-		prepareMu = &lockValue.(*authRefreshLock).mu
-	} else {
-		lockValue, _ := m.requestPrepareLocks.LoadOrStore(id, &requestAuthPrepareLock{})
-		prepareMu = &lockValue.(*requestAuthPrepareLock).mu
+	releaseRefresh, errLock := m.lockRefreshContext(ctx, id)
+	if errLock != nil {
+		return nil, errLock
 	}
-	prepareMu.Lock()
-	defer prepareMu.Unlock()
+	defer releaseRefresh()
 
-	target := auth.Clone()
-	m.mu.RLock()
-	current := m.auths[id]
-	if current != nil {
-		target = current.Clone()
-	}
-	m.mu.RUnlock()
-	if current == nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "meta") {
-		return nil, fmt.Errorf("prepare meta auth: credential no longer registered")
+	target, ok := m.GetByID(id)
+	if !ok || (auth.RegistrationEpoch != 0 && auth.RegistrationEpoch != target.RegistrationEpoch) {
+		return nil, errors.New("prepare auth: credential no longer registered")
 	}
 
 	if !preparer.ShouldPrepareRequestAuth(target) {
@@ -1831,10 +1837,7 @@ func (m *Manager) PrepareRequestAuth(ctx context.Context, preparer RequestAuthPr
 	if saved != nil {
 		return saved, nil
 	}
-	if strings.EqualFold(strings.TrimSpace(auth.Provider), "meta") {
-		return nil, fmt.Errorf("prepare meta auth: credential removed during mint")
-	}
-	return target, nil
+	return nil, errors.New("prepare auth: credential removed during preparation")
 }
 
 func contextWithRequestedModelAlias(ctx context.Context, opts cliproxyexecutor.Options, fallback string) context.Context {

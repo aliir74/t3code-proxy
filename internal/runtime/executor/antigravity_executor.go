@@ -1041,6 +1041,9 @@ func (e *AntigravityExecutor) HttpRequest(ctx context.Context, auth *cliproxyaut
 	if req == nil {
 		return nil, fmt.Errorf("antigravity executor: request is nil")
 	}
+	if antigravityInTOSPause(e.cfg, auth) {
+		return nil, newAntigravityTOSPauseError()
+	}
 	if ctx == nil {
 		ctx = req.Context()
 	}
@@ -1055,10 +1058,8 @@ func (e *AntigravityExecutor) HttpRequest(ctx context.Context, auth *cliproxyaut
 	// --- Whitelist: save only the headers we need from the original request ---
 	contentType := httpReq.Header.Get("Content-Type")
 
-	// Wipe ALL incoming headers
-	for k := range httpReq.Header {
-		delete(httpReq.Header, k)
-	}
+	// WithContext shares the caller's header map, which may also be nil.
+	httpReq.Header = make(http.Header)
 
 	// --- Set only the headers Antigravity actually sends ---
 	if contentType != "" {

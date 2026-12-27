@@ -362,9 +362,8 @@ func extractErrorBody(err error) string {
 	return err.Error()
 }
 
-// MatchRequestScopedErrorAction evaluates an error against the auth's RequestScopedErrors rules.
-// If a rule matches, it returns (action, true).
-// If no rule matches, it returns ("", false).
+// MatchRequestScopedErrorAction respects terminal provider refusals before
+// evaluating the auth's RequestScopedErrors rules.
 func MatchRequestScopedErrorAction(auth *Auth, err error, cfg *internalconfig.Config) (string, bool) {
 	return matchRequestScopedErrorAction(auth, err, cfg)
 }
@@ -376,11 +375,16 @@ func matchRequestScopedErrorAction(auth *Auth, err error, cfg *internalconfig.Co
 	if _, rejected := errors.AsType[antigravityTargetRejectedError](err); rejected {
 		return "", false
 	}
+	// Never send the same request through a sibling login after a suspension.
+	if auth != nil && strings.EqualFold(auth.Provider, "antigravity") && strings.EqualFold(errorCodeFromError(err), "tos_violation") {
+		return RequestScopedActionStop, true
+	}
 	return MatchRequestScopedErrorRules(extractRequestScopedErrorRules(auth, cfg), err)
 }
 
 func applyRequestScopedActionToResult(action string, okAction bool, result *Result) {
-	if !okAction || result == nil || result.Error == nil {
+	// MarkResult needs the original suspension code to disable this login.
+	if !okAction || result == nil || result.Error == nil || isTOSViolationResultError(result.Error) {
 		return
 	}
 	if action == RequestScopedActionStop || action == RequestScopedActionContinue {

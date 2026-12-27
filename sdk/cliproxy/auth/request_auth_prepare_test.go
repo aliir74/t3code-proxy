@@ -537,3 +537,50 @@ func testStringValue(value any) string {
 		return ""
 	}
 }
+
+func TestRequestPreparationStopsOnConcurrentRemoval(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	exec := &testPrepareExecutor{
+		schedulerProviderTestExecutor: schedulerProviderTestExecutor{provider: "antigravity"},
+		started:                       make(chan struct{}), release: make(chan struct{}),
+	}
+	m.RegisterExecutor(exec)
+	a, err := m.Register(t.Context(), &Auth{ID: "removed", Provider: "antigravity", Metadata: map[string]any{"access_token": "access"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		prepared, errPrepare := m.prepareRequestAuth(t.Context(), exec, a)
+		if errPrepare == nil || prepared != a {
+			t.Error("preparation must fail and preserve the selected account for error reporting")
+		}
+	}()
+	<-exec.started
+	m.Remove(t.Context(), a.ID)
+	close(exec.release)
+	<-done
+	if _, errPrepare := m.PrepareRequestAuth(t.Context(), exec, a); errPrepare == nil {
+		t.Fatal("prepared an unregistered account")
+	}
+}
+
+func TestRequestPreparationHonorsCancellationBehindRenewal(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	exec := &requestPrepareExecutor{}
+	a, err := m.Register(t.Context(), &Auth{ID: "busy", Provider: "antigravity"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, errLock := m.lockRefreshContext(t.Context(), a.ID)
+	if errLock != nil {
+		t.Fatal(errLock)
+	}
+	defer release()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, errPrepare := m.PrepareRequestAuth(ctx, exec, a); !errors.Is(errPrepare, context.Canceled) || exec.prepareCalls.Load() != 0 {
+		t.Fatal("canceled preparation ran while refresh held the login")
+	}
+}

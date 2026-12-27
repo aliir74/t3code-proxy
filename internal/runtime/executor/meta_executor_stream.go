@@ -13,6 +13,7 @@ import (
 	"github.com/rune-oai/t3code-proxy/internal/runtime/executor/helps"
 	cliproxyauth "github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/rune-oai/t3code-proxy/sdk/cliproxy/executor"
+	sdktranslator "github.com/rune-oai/t3code-proxy/sdk/translator"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -89,11 +90,22 @@ func (e *MetaExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 		scanner.Buffer(nil, 52_428_800)
 		claudeInputTokens := helps.NewClaudeInputTokenState(prepared.from, prepared.to, prepared.responseFormat, prepared.originalPayload)
 		var streamUsage helps.StreamUsageBuffer
-		defer streamUsage.Publish(ctx, reporter)
+		var terminalDelivered bool
+		publishFailure := func(err error) {
+			if !streamUsage.PublishFailure(ctx, reporter, err) {
+				reporter.PublishFailure(ctx, err)
+			}
+		}
+		defer func() {
+			if errCtx := ctx.Err(); errCtx != nil && !terminalDelivered {
+				publishFailure(errCtx)
+				return
+			}
+			streamUsage.Publish(ctx, reporter)
+		}()
 		var param any
 		outputItemsByIndex := make(map[int64][]byte)
 		var outputItemsFallback [][]byte
-		var terminalDelivered bool
 		emitTranslatedLine := func(translatedLine []byte) bool {
 			lines, errBridge := prepared.applyPatch.Stream(translatedLine)
 			if errBridge != nil {
@@ -209,14 +221,21 @@ func (e *MetaExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 				}
 				return
 			}
-			switch eventType {
-			case "response.output_item.done":
+			terminal := eventType == "response.completed" || eventType == "response.incomplete" || eventType == "response.done"
+			switch {
+			case eventType == "response.output_item.done":
 				xaiCollectOutputItemDone(eventData, outputItemsByIndex, &outputItemsFallback)
-			case "response.completed", "response.incomplete":
+			case terminal:
 				if detail, ok := helps.ParseCodexUsageWithOutputItems(eventData, outputItemsByIndex, outputItemsFallback); ok {
 					streamUsage.Observe(detail, true)
 				}
 				eventData = patchCodexCompletedOutput(eventData, outputItemsByIndex, outputItemsFallback)
+				if eventType == "response.done" && prepared.responseFormat != sdktranslator.FormatOpenAIResponse {
+					eventType, eventData = normalizeMetaTerminalEventForTranslation(eventData, eventType)
+					if pendingEventLine != nil {
+						pendingEventLine = []byte("event: " + eventType)
+					}
+				}
 			}
 			if pendingEventLine != nil {
 				if !emitTranslatedLine(pendingEventLine) {
@@ -227,7 +246,7 @@ func (e *MetaExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 			if !emitTranslatedLine(append([]byte("data: "), eventData...)) {
 				return
 			}
-			if eventType == "response.completed" || eventType == "response.incomplete" {
+			if terminal {
 				terminalDelivered = true
 			}
 		}
@@ -259,16 +278,20 @@ func (e *MetaExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 			}
 			return
 		}
-		if errScan := scanner.Err(); errScan != nil {
-			if terminalDelivered && errors.Is(errScan, context.Canceled) {
+		streamErr := scanner.Err()
+		if streamErr == nil {
+			if terminalDelivered || ctx.Err() != nil {
 				return
 			}
-			helps.RecordAPIResponseError(ctx, e.cfg, errScan)
-			reporter.PublishFailure(ctx, errScan)
-			select {
-			case out <- cliproxyexecutor.StreamChunk{Err: errScan}:
-			case <-ctx.Done():
-			}
+			streamErr = statusErr{code: http.StatusBadGateway, msg: "upstream stream closed before terminal event", streamTruncated: true}
+		} else if terminalDelivered && errors.Is(streamErr, context.Canceled) {
+			return
+		}
+		helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
+		publishFailure(streamErr)
+		select {
+		case out <- cliproxyexecutor.StreamChunk{Err: streamErr}:
+		case <-ctx.Done():
 		}
 	}()
 	return &cliproxyexecutor.StreamResult{Headers: httpResp.Header.Clone(), Chunks: out}, nil

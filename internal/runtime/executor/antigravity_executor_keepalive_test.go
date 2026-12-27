@@ -238,14 +238,21 @@ func TestAntigravityHTTPRequestReusesUpstreamConnection(t *testing.T) {
 		if errRequest != nil {
 			t.Fatalf("request %d: NewRequest() error = %v", i, errRequest)
 		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Connection", "close")
+		if i == 0 {
+			req.Header = nil
+		} else {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Connection", "close")
+		}
 		// Go's server sets this field for an inbound "Connection: close"; it must not
 		// reach the Antigravity upstream.
 		req.Close = true
 		resp, errDo := exec.HttpRequest(context.Background(), auth, req)
 		if errDo != nil {
 			t.Fatalf("request %d: HttpRequest() error = %v", i, errDo)
+		}
+		if req.Header.Get("Authorization") != "" || (i > 0 && req.Header.Get("Connection") != "close") {
+			t.Errorf("request %d: caller headers changed", i)
 		}
 		if _, errDrain := io.Copy(io.Discard, resp.Body); errDrain != nil {
 			t.Fatalf("request %d: drain response body: %v", i, errDrain)

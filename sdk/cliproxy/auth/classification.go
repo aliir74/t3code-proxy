@@ -3,6 +3,7 @@ package auth
 import (
 	"strings"
 
+	baseauth "github.com/rune-oai/t3code-proxy/internal/auth"
 	"github.com/rune-oai/t3code-proxy/internal/registry"
 )
 
@@ -73,22 +74,28 @@ func IsClaudeOAuthToken(token string) bool {
 // AuthKind returns the credential kind using explicit metadata first and legacy
 // field-shape fallbacks second.
 func (a *Auth) AuthKind() string {
+	baseauth.MetadataMu.RLock()
+	defer baseauth.MetadataMu.RUnlock()
+	return a.authKindLocked()
+}
+
+func (a *Auth) authKindLocked() string {
 	if a == nil {
 		return ""
 	}
-	if IsCodexUseSIWC(a) {
+	if isCodexUseSIWCLocked(a) {
 		return AuthKindOAuth
 	}
 	if kind := normalizeAuthKind(authAttribute(a, AttributeAuthKind)); kind != "" {
 		return kind
 	}
-	if kind := normalizeAuthKind(authMetadataString(a, AttributeAuthKind)); kind != "" {
+	if kind := normalizeAuthKind(authMetadataStringLocked(a, AttributeAuthKind)); kind != "" {
 		return kind
 	}
 	if authAttribute(a, AttributeAPIKey) != "" {
 		return AuthKindAPIKey
 	}
-	if authHasOAuthMetadata(a) {
+	if authHasOAuthMetadataLocked(a) {
 		return AuthKindOAuth
 	}
 	return ""
@@ -155,12 +162,12 @@ func normalizeAuthSourceKind(source string) string {
 	}
 }
 
-func authHasOAuthMetadata(auth *Auth) bool {
+func authHasOAuthMetadataLocked(auth *Auth) bool {
 	if auth == nil || len(auth.Metadata) == 0 {
 		return false
 	}
 	for _, key := range []string{"access_token", "refresh_token", "id_token", "email", "token_type", "expires_at", "expired"} {
-		if authMetadataString(auth, key) != "" {
+		if authMetadataStringLocked(auth, key) != "" {
 			return true
 		}
 	}
@@ -184,6 +191,12 @@ func authAttribute(auth *Auth, key string) string {
 }
 
 func authMetadataString(auth *Auth, key string) string {
+	baseauth.MetadataMu.RLock()
+	defer baseauth.MetadataMu.RUnlock()
+	return authMetadataStringLocked(auth, key)
+}
+
+func authMetadataStringLocked(auth *Auth, key string) string {
 	if auth == nil || auth.Metadata == nil {
 		return ""
 	}

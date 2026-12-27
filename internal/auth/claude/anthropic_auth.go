@@ -16,6 +16,7 @@ import (
 
 	baseauth "github.com/rune-oai/t3code-proxy/internal/auth"
 	"github.com/rune-oai/t3code-proxy/internal/config"
+	coreauth "github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/singleflight"
 )
@@ -526,6 +527,27 @@ func (o *ClaudeAuth) RefreshTokens(ctx context.Context, refreshToken string) (*C
 	return tokenData, nil
 }
 
+// Only structured OAuth restrictions are account holds. Ordinary invalid_grant
+// responses can be transient and must retain their existing retry policy.
+func isAccountHold(body []byte) bool {
+	var denial struct {
+		Code        string `json:"error"`
+		Description string `json:"error_description"`
+		URI         string `json:"error_uri"`
+	}
+	if errDecode := json.Unmarshal(body, &denial); errDecode != nil || !strings.EqualFold(strings.TrimSpace(denial.Code), "invalid_grant") {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(denial.Description), "account_on_hold") {
+		return true
+	}
+	u, errParse := url.Parse(strings.TrimSpace(denial.URI))
+	if errParse != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), "claude.ai") || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	return u.Path == "/restricted" || strings.HasPrefix(u.Path, "/restricted/")
+}
+
 func (o *ClaudeAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken string) (*ClaudeTokenData, error) {
 	if blockedUntil := claudeRefreshBlockedUntil(refreshToken); blockedUntil.After(time.Now()) {
 		return nil, &refreshHTTPError{
@@ -567,6 +589,9 @@ func (o *ClaudeAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusBadRequest && isAccountHold(body) {
+			return nil, coreauth.ErrClaudeAccountOnHold
+		}
 		message := string(body)
 		if resp.StatusCode == http.StatusTooManyRequests {
 			retryAfter := parseClaudeRetryAfter(resp)

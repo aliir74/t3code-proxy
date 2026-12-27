@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/rune-oai/t3code-proxy/internal/auth/antigravity"
 	"github.com/rune-oai/t3code-proxy/internal/clienterror"
 	"github.com/rune-oai/t3code-proxy/internal/runtime/executor/helps"
 	"github.com/rune-oai/t3code-proxy/internal/thinking"
@@ -45,7 +46,7 @@ func (e *AntigravityExecutor) Execute(ctx context.Context, auth *cliproxyauth.Au
 	}
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
 	if antigravityInTOSPause(e.cfg, auth) {
-		return resp, statusErr{code: http.StatusServiceUnavailable, msg: "antigravity pool paused after TOS_VIOLATION"}
+		return resp, newAntigravityTOSPauseError()
 	}
 
 	isClaude := strings.Contains(strings.ToLower(baseModel), "claude")
@@ -144,7 +145,8 @@ func (e *AntigravityExecutor) Execute(ctx context.Context, auth *cliproxyauth.Au
 		return resp, err
 	}
 
-	if httpResp.StatusCode == http.StatusTooManyRequests {
+	statusCode := antigravity.ResponseStatus(httpResp.StatusCode, bodyBytes)
+	if statusCode == http.StatusTooManyRequests {
 		decision := decideAntigravity429(bodyBytes)
 		switch decision.kind {
 		case antigravity429DecisionShortCooldownSwitchAuth:
@@ -165,16 +167,16 @@ func (e *AntigravityExecutor) Execute(ctx context.Context, auth *cliproxyauth.Au
 		}
 	}
 
-	if httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices {
-		log.Debugf("antigravity executor: upstream error status: %d, body: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), bodyBytes))
-		if errClear := clearAntigravityReasoningReplayOnInvalidSignature(ctx, replayScope, httpResp.StatusCode, bodyBytes); errClear != nil {
+	if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
+		log.Debugf("antigravity executor: upstream error status: %d, body: %s", statusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), bodyBytes))
+		if errClear := clearAntigravityReasoningReplayOnInvalidSignature(ctx, replayScope, statusCode, bodyBytes); errClear != nil {
 			// Report the upstream failure rather than the cleanup failure.
 			logAntigravityReasoningReplayDegraded(replayScope, "invalidate", errClear)
 		}
-		if httpResp.StatusCode == http.StatusForbidden {
+		if statusCode == http.StatusForbidden {
 			e.applyAntigravityTOSState(e.cfg, auth, bodyBytes)
 		}
-		err = newAntigravityStatusErr(httpResp.StatusCode, bodyBytes)
+		err = newAntigravityStatusErr(statusCode, bodyBytes)
 		return resp, err
 	}
 
@@ -274,7 +276,7 @@ func (e *AntigravityExecutor) executeCompaction(ctx context.Context, auth *clipr
 func (e *AntigravityExecutor) executeClaudeNonStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
 	if antigravityInTOSPause(e.cfg, auth) {
-		return resp, statusErr{code: http.StatusServiceUnavailable, msg: "antigravity pool paused after TOS_VIOLATION"}
+		return resp, newAntigravityTOSPauseError()
 	}
 
 	reporter := helps.NewExecutorUsageReporter(ctx, e, baseModel, auth)
@@ -453,22 +455,18 @@ func (e *AntigravityExecutor) executeClaudeNonStream(ctx context.Context, auth *
 		if payload == nil {
 			continue
 		}
-		// A mid-stream error frame can still carry the TOS_VIOLATION signature on
-		// HTTP 200; surface it as a terminal credential error before it degrades
-		// into a generic empty-output failure so the credential is deactivated
-		// and the pool pause armed.
-		if errorResult := ojson.GetBytesNoCopy(payload, "error"); errorResult.Exists() {
-			tosCode := int(errorResult.Get("code").Int())
-			if tosCode == http.StatusForbidden {
+		// A provider refusal can arrive after successful SSE headers.
+		if code := antigravity.ResponseStatus(http.StatusOK, payload); code != http.StatusOK {
+			if code == http.StatusForbidden {
 				e.applyAntigravityTOSState(e.cfg, auth, payload)
-				if errClose := httpResp.Body.Close(); errClose != nil {
-					log.Errorf("antigravity executor: close response body error: %v", errClose)
-				}
-				err = newAntigravityStatusErr(tosCode, payload)
-				helps.RecordAPIResponseError(ctx, e.cfg, err)
-				reporter.PublishFailure(ctx, err)
-				return resp, err
 			}
+			if errClose := httpResp.Body.Close(); errClose != nil {
+				log.Errorf("antigravity executor: close response body error: %v", errClose)
+			}
+			err = newAntigravityStatusErr(code, payload)
+			helps.RecordAPIResponseError(ctx, e.cfg, err)
+			reporter.PublishFailure(ctx, err)
+			return resp, err
 		}
 		if len(pendingFilterPayload) > 0 {
 			reporter.ObserveResponseModel(pendingFilterPayload)

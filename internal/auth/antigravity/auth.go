@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/rune-oai/t3code-proxy/internal/config"
 	"github.com/rune-oai/t3code-proxy/internal/misc"
 	"github.com/rune-oai/t3code-proxy/internal/util"
@@ -34,6 +35,7 @@ type userInfo struct {
 type HTTPStatusError struct {
 	StatusCodeValue int
 	Message         string
+	Body            []byte `json:"-"`
 }
 
 func (e *HTTPStatusError) Error() string {
@@ -245,6 +247,25 @@ func (o *AntigravityAuth) FetchUserInfo(ctx context.Context, accessToken string)
 	return email, nil
 }
 
+// ResponseStatus returns the RPC error status when it is carried inside
+// a successful HTTP response. HTTP failures retain their original status.
+func ResponseStatus(status int, body []byte) int {
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return status
+	}
+	rpcErr := ojson.GetBytesNoCopy(body, "error")
+	if !rpcErr.Exists() || rpcErr.Type == ojson.Null {
+		return status
+	}
+	if code := int(rpcErr.Get("code").Int()); code >= http.StatusBadRequest && code <= 599 {
+		return code
+	}
+	if strings.EqualFold(rpcErr.Get("status").String(), "PERMISSION_DENIED") {
+		return http.StatusForbidden
+	}
+	return http.StatusBadGateway
+}
+
 // FetchProjectID retrieves the project ID for the authenticated user via loadCodeAssist
 func (o *AntigravityAuth) FetchProjectID(ctx context.Context, accessToken string) (string, error) {
 	userAgent := o.shortUserAgent()
@@ -281,10 +302,12 @@ func (o *AntigravityAuth) FetchProjectID(ctx context.Context, accessToken string
 		return "", fmt.Errorf("read response: %w", errRead)
 	}
 
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+	statusCode := ResponseStatus(resp.StatusCode, bodyBytes)
+	if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
 		return "", &HTTPStatusError{
-			StatusCodeValue: resp.StatusCode,
-			Message:         fmt.Sprintf("request failed with status %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes))),
+			StatusCodeValue: statusCode,
+			Body:            bodyBytes,
+			Message:         fmt.Sprintf("request failed with status %d: %s", statusCode, strings.TrimSpace(string(bodyBytes))),
 		}
 	}
 
@@ -362,7 +385,8 @@ func (o *AntigravityAuth) OnboardUser(ctx context.Context, accessToken, tierID s
 			return "", fmt.Errorf("read response: %w", errRead)
 		}
 
-		if resp.StatusCode == http.StatusOK {
+		statusCode := ResponseStatus(resp.StatusCode, bodyBytes)
+		if statusCode == http.StatusOK {
 			var data map[string]any
 			if errDecode := json.Unmarshal(bodyBytes, &data); errDecode != nil {
 				return "", fmt.Errorf("decode response: %w", errDecode)
@@ -396,8 +420,9 @@ func (o *AntigravityAuth) OnboardUser(ctx context.Context, accessToken, tierID s
 			responseErr = responseErr[:200]
 		}
 		return "", &HTTPStatusError{
-			StatusCodeValue: resp.StatusCode,
-			Message:         fmt.Sprintf("http %d: %s", resp.StatusCode, responseErr),
+			StatusCodeValue: statusCode,
+			Body:            bodyBytes,
+			Message:         fmt.Sprintf("http %d: %s", statusCode, responseErr),
 		}
 	}
 

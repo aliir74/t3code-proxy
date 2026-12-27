@@ -267,8 +267,9 @@ func (e *MetaExecutor) translateMetaCompleted(ctx context.Context, req cliproxye
 			switch eventType {
 			case "response.output_item.done":
 				xaiCollectOutputItemDone(eventData, outputItemsByIndex, &outputItemsFallback)
-			case "response.completed", "response.incomplete":
+			case "response.completed", "response.incomplete", "response.done":
 				completedData := patchCodexCompletedOutput(eventData, outputItemsByIndex, outputItemsFallback)
+				_, completedData = normalizeMetaTerminalEventForTranslation(completedData, eventType)
 				upstreamUsage.ObserveResponsesStream(completedData)
 				var param any
 				out := sdktranslator.TranslateNonStream(ctx, prepared.to, prepared.responseFormat, req.Model, prepared.originalPayload, prepared.body, completedData, &param)
@@ -280,6 +281,9 @@ func (e *MetaExecutor) translateMetaCompleted(ctx context.Context, req cliproxye
 		}
 	}
 
+	if errEvent := metaStreamEventError(data); errEvent != nil {
+		return metaCompletedTranslation{}, errEvent
+	}
 	if completedData, ok := metaAsCompletedEvent(data); ok {
 		if detail, okUsage := helps.ParseCodexUsage(completedData); okUsage {
 			upstreamUsage.Observe(detail, true)
@@ -302,7 +306,7 @@ func (e *MetaExecutor) translateMetaCompleted(ctx context.Context, req cliproxye
 	if errFinish := prepared.applyPatch.Finish(); errFinish != nil {
 		return metaCompletedTranslation{}, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage}
 	}
-	return metaCompletedTranslation{}, statusErr{code: http.StatusRequestTimeout, msg: "meta stream error: stream disconnected before response.completed or response.incomplete"}
+	return metaCompletedTranslation{}, statusErr{code: http.StatusRequestTimeout, msg: "meta stream error: stream disconnected before terminal event"}
 }
 
 func (e *MetaExecutor) executeMetaCompaction(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
@@ -497,14 +501,23 @@ func wrapMetaUpstreamError(statusCode int, body []byte) error {
 
 func metaStreamEventError(eventData []byte) error {
 	eventType := ojson.GetBytesNoCopy(eventData, "type").String()
-	if eventType != "error" && eventType != "response.failed" {
+	switch eventType {
+	case "error", "response.failed":
+	case "response.done":
+		switch strings.ToLower(strings.TrimSpace(ojson.GetBytesNoCopy(eventData, "response.status").String())) {
+		case "failed", "cancelled", "canceled":
+		default:
+			return nil
+		}
+	default:
 		return nil
 	}
-	statusCode := http.StatusBadGateway
-	if code := int(ojson.GetBytesNoCopy(eventData, "error.code").Int()); code >= 400 && code <= 599 {
-		statusCode = code
+	for _, path := range []string{"error.code", "response.error.code"} {
+		if code := int(ojson.GetBytesNoCopy(eventData, path).Int()); code >= 400 && code <= 599 {
+			return wrapMetaUpstreamError(code, eventData)
+		}
 	}
-	return wrapMetaUpstreamError(statusCode, eventData)
+	return wrapMetaUpstreamError(http.StatusBadGateway, eventData)
 }
 
 func metaAsCompletedEvent(data []byte) ([]byte, bool) {
@@ -513,9 +526,10 @@ func metaAsCompletedEvent(data []byte) ([]byte, bool) {
 		return nil, false
 	}
 	root := util.ParseGJSONBytesNoCopy(trimmed)
-	switch root.Get("type").String() {
-	case "response.completed", "response.incomplete":
-		return trimmed, true
+	switch eventType := root.Get("type").String(); eventType {
+	case "response.completed", "response.incomplete", "response.done":
+		_, normalized := normalizeMetaTerminalEventForTranslation(trimmed, eventType)
+		return normalized, true
 	}
 	if root.Get("object").String() == "response" || root.Get("output").Exists() {
 		wrapped, errSet := ojson.SetRawBytes([]byte(`{"type":"response.completed"}`), "response", trimmed)

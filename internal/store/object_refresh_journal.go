@@ -20,10 +20,11 @@ import (
 // request. A claim is never deleted or retried after an uncertain PUT response.
 func (s *ObjectTokenStore) RefreshClaim(ctx context.Context, key string) (bool, error) {
 	if s == nil || s.client == nil {
-		return false, fmt.Errorf("object refresh journal is unavailable")
+		return false, &codex.RefreshPreSendError{Stage: "claim", Cause: fmt.Errorf("object refresh journal is unavailable")}
 	}
 	if errProbe := s.ensureRefreshConditionalCreate(ctx); errProbe != nil {
-		return false, errProbe
+		// The probe writes only a random test object. No claim was attempted.
+		return false, &codex.RefreshPreSendError{Stage: "claim-probe", Cause: errProbe}
 	}
 	claimed, errClaim := s.createRefreshObject(ctx, s.refreshObjectKey(key, "claim"), []byte("pending"))
 	if errClaim == nil && claimed {
@@ -214,8 +215,11 @@ func (s *ObjectTokenStore) probeRefreshConditionalCreate(ctx context.Context) er
 	}
 	key := s.refreshObjectKey(fmt.Sprintf("probe-%x", nonce), "claim")
 	first, errFirst := s.createRefreshObject(ctx, key, []byte("probe"))
-	if errFirst != nil || !first {
-		return fmt.Errorf("refresh journal conditional-create probe failed: %v", errFirst)
+	if errFirst != nil {
+		return fmt.Errorf("refresh journal conditional-create probe failed: %w", errFirst)
+	}
+	if !first {
+		return fmt.Errorf("refresh journal conditional-create probe rejected")
 	}
 	defer func() {
 		if errRemove := s.client.RemoveObject(ctx, s.cfg.Bucket, key, minio.RemoveObjectOptions{}); errRemove != nil {

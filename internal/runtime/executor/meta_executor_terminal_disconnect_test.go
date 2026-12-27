@@ -126,3 +126,99 @@ func TestMetaStream_ClientDisconnectBeforeTerminalEventIsFailed(t *testing.T) {
 		t.Fatalf("Fail.StatusCode = %d, want %d", record.Fail.StatusCode, clienterror.StatusClientClosedRequest)
 	}
 }
+
+func TestMetaTerminalEvents(t *testing.T) {
+	done := strings.Replace(metaTerminalDisconnectCompleted, "response.completed", "response.done", 1)
+	sse := metaTerminalDisconnectDelta + "event: response.done\n" + done
+	for _, tc := range []struct {
+		name, body, want          string
+		stream, native, truncated bool
+	}{
+		{"cut off", metaTerminalDisconnectDelta, "hello", true, false, true},
+		{"Claude stream", sse, "event: message_stop", true, false, false},
+		{"Responses stream", sse, "event: response.done", true, true, false},
+		{"buffered SSE", sse, "hello", false, false, false},
+		{"direct response", strings.TrimPrefix(done, "data: "), "hello", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if strings.HasPrefix(tc.body, "data:") {
+					w.Header().Set("Content-Type", "text/event-stream")
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+
+			auth := &cliproxyauth.Auth{
+				ID: t.Name(), Provider: "meta",
+				Attributes: map[string]string{"api_key": "meta-token", "base_url": server.URL},
+			}
+			capture := &metaTerminalDisconnectUsageCapture{authID: auth.ID, records: make(chan usage.Record, 1)}
+			usage.RegisterNamedPlugin(t.Name(), capture)
+			t.Cleanup(func() { usage.RegisterNamedPlugin(t.Name(), metaTerminalDisconnectUsageNoop{}) })
+
+			exec := NewMetaExecutor(&config.Config{})
+			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude, Stream: tc.stream}
+			req := cliproxyexecutor.Request{Model: "muse-wonder-1.0", Payload: []byte(`{"model":"muse-wonder-1.0","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)}
+			if tc.native {
+				opts.SourceFormat = sdktranslator.FormatOpenAIResponse
+				req.Payload = []byte(`{"model":"muse-wonder-1.0","input":"hi"}`)
+			}
+			var output strings.Builder
+			if tc.stream {
+				result, err := exec.ExecuteStream(t.Context(), auth, req, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var streamErr error
+				for chunk := range result.Chunks {
+					output.Write(chunk.Payload)
+					if chunk.Err != nil {
+						streamErr = chunk.Err
+					}
+				}
+				if tc.truncated {
+					truncated, ok := streamErr.(cliproxyexecutor.StreamTruncatedError)
+					if !ok || !truncated.IsStreamTruncated() {
+						t.Fatalf("want stream truncation, got %v", streamErr)
+					}
+				} else if streamErr != nil {
+					t.Fatal(streamErr)
+				}
+			} else {
+				resp, err := exec.Execute(t.Context(), auth, req, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				output.Write(resp.Payload)
+			}
+			if strings.Count(output.String(), tc.want) != 1 {
+				t.Fatalf("expected %q once in %q", tc.want, output.String())
+			}
+			select {
+			case record := <-capture.records:
+				if tc.truncated {
+					if !record.Failed || record.Fail.StatusCode != http.StatusBadGateway || record.Fail.Code != usage.FailureStreamTruncatedCode {
+						t.Fatalf("expected truncation failure, got %+v", record.Fail)
+					}
+				} else if record.Failed || record.Detail.InputTokens != 10 || record.Detail.OutputTokens != 5 {
+					t.Fatalf("failed = %t, usage = %+v", record.Failed, record.Detail)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for usage record")
+			}
+		})
+	}
+}
+
+func TestMetaFailedDoneIsNotCompleted(t *testing.T) {
+	for _, status := range []string{"failed", "cancelled", "canceled"} {
+		event := []byte(`{"type":"response.done","response":{"status":"` + status + `","error":{"code":503}}}`)
+		err := metaStreamEventError(event)
+		if refusal, ok := err.(statusErr); !ok || refusal.StatusCode() != http.StatusServiceUnavailable {
+			t.Fatalf("expected HTTP 503 on %s, got %v", status, err)
+		}
+	}
+}

@@ -1479,6 +1479,20 @@ func shouldAttemptAntigravityCreditsFallback(m *Manager, lastErr error, provider
 	}
 }
 
+// A suspension during project discovery also ends a credits fallback. The
+// credential must be disabled even though generation never started.
+func (m *Manager) stopAntigravityCreditsPreparation(ctx context.Context, auth *Auth, model string, err error) bool {
+	failure := resultErrorFromError(err)
+	if !isTOSViolationResultError(failure) {
+		return isRequestScopedError(err)
+	}
+	m.MarkResult(ctx, Result{
+		AuthID: auth.ID, Provider: auth.Provider, Model: model, Error: failure,
+		CredentialScope: true, CredentialVersion: auth.CredentialVersion, RegistrationEpoch: auth.RegistrationEpoch,
+	})
+	return true
+}
+
 func (m *Manager) tryAntigravityCreditsExecute(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, bool, error) {
 	updateInFlightScopeProvider(ctx, "antigravity")
 	if m != nil && m.HomeEnabled() {
@@ -1509,6 +1523,9 @@ func (m *Manager) tryAntigravityCreditsExecute(ctx context.Context, req cliproxy
 		creditsCtx = m.newUpstreamAttemptContext(creditsCtx)
 		preparedAuth, errPrepare := m.prepareRequestAuth(creditsCtx, c.executor, c.auth)
 		if errPrepare != nil {
+			if m.stopAntigravityCreditsPreparation(creditsCtx, c.auth, routeModel, errPrepare) {
+				return cliproxyexecutor.Response{}, false, errPrepare
+			}
 			continue
 		}
 		c.auth = preparedAuth
@@ -1535,6 +1552,9 @@ func (m *Manager) tryAntigravityCreditsExecute(ctx context.Context, req cliproxy
 					result.CredentialScope = true
 				}
 				m.MarkResult(creditsCtx, result)
+				if isTOSViolationResultError(result.Error) || isRequestScopedError(errExec) {
+					return cliproxyexecutor.Response{}, false, errExec
+				}
 				if result.CredentialScope {
 					break
 				}
@@ -1579,6 +1599,9 @@ func (m *Manager) tryAntigravityCreditsExecuteStream(ctx context.Context, req cl
 		creditsCtx = m.newUpstreamAttemptContext(creditsCtx)
 		preparedAuth, errPrepare := m.prepareRequestAuth(creditsCtx, c.executor, c.auth)
 		if errPrepare != nil {
+			if m.stopAntigravityCreditsPreparation(creditsCtx, c.auth, routeModel, errPrepare) {
+				return nil, false, errPrepare
+			}
 			continue
 		}
 		c.auth = preparedAuth
@@ -1590,6 +1613,9 @@ func (m *Manager) tryAntigravityCreditsExecuteStream(ctx context.Context, req cl
 		creditsCtx = syncMetadataSessionToContext(creditsCtx, creditsOpts.Metadata)
 		result, errStream := m.executeStreamWithModelPool(creditsCtx, c.executor, c.auth, c.provider, req, creditsOpts, routeModel, "", models, pooled, aliasResult, routing, true, false)
 		if errStream != nil {
+			if isRequestStopError(errStream) || isRequestScopedError(errStream) {
+				return nil, false, unwrapRequestStopError(errStream)
+			}
 			continue
 		}
 		return result, true, nil

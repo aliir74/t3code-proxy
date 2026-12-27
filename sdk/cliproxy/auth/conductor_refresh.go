@@ -17,6 +17,7 @@ import (
 	"github.com/rune-oai/t3code-proxy/internal/registry"
 	cliproxyexecutor "github.com/rune-oai/t3code-proxy/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sync/semaphore"
 )
 
 // RefreshEvaluator allows runtime state to override refresh decisions.
@@ -204,8 +205,57 @@ func (m *Manager) codexAutoRefreshUnavailable(a *Auth, now time.Time) bool {
 	return !hasSIWC
 }
 
+// ErrClaudeAccountOnHold reports an explicit Anthropic OAuth account restriction.
+var ErrClaudeAccountOnHold = errors.New("Claude account on hold")
+
+const claudeAccountOnHold = "account_on_hold"
+
+// Reconcile the persisted reason after a refresh or reload. Only an explicit
+// re-enable clears the marker so an unrelated edit cannot resume renewals.
+func reconcileClaudeAccountHold(a *Auth) {
+	if !strings.EqualFold(a.Provider, "claude") || authMetadataString(a, "disabled_reason") != claudeAccountOnHold {
+		return
+	}
+	if !a.Disabled && a.Status != StatusDisabled {
+		delete(a.Metadata, "disabled_reason")
+		if a.StatusMessage == claudeAccountOnHold {
+			a.StatusMessage = ""
+			a.Unavailable = false
+		}
+		if a.RefreshError != nil && a.RefreshError.Code == claudeAccountOnHold {
+			a.RefreshError = nil
+		}
+		return
+	}
+	a.StatusMessage = claudeAccountOnHold
+	a.Unavailable = true
+	a.RefreshError = &Error{Code: claudeAccountOnHold, Message: ErrClaudeAccountOnHold.Error(), HTTPStatus: http.StatusBadRequest}
+	a.RequiresSignIn = false
+	a.RenewalVerified = false
+	a.LastRenewalVerifiedAt = time.Time{}
+	a.NextRefreshAfter = time.Time{}
+}
+
+// Claude setup tokens cannot renew locally. A no-op refresh would clear a
+// rejected token's failure without acquiring a replacement.
+func (m *Manager) claudeRefreshUnavailable(a *Auth) bool {
+	if a == nil || !strings.EqualFold(strings.TrimSpace(a.Provider), "claude") {
+		return false
+	}
+	if (a.Disabled || a.Status == StatusDisabled) && authMetadataString(a, "disabled_reason") == claudeAccountOnHold {
+		return true
+	}
+	if m.HomeEnabled() {
+		return false
+	}
+	if evaluator, ok := a.Runtime.(RefreshEvaluator); ok && evaluator != nil {
+		return false
+	}
+	return authRefreshToken(a) == ""
+}
+
 func (m *Manager) shouldRefresh(a *Auth, now time.Time) bool {
-	if a == nil || m.codexAutoRefreshUnavailable(a, now) {
+	if a == nil || m.codexAutoRefreshUnavailable(a, now) || m.claudeRefreshUnavailable(a) {
 		return false
 	}
 	if hasUnauthorizedAuthFailure(a) || hasDisabledInvalidGrantFailure(a) {
@@ -546,8 +596,21 @@ func (m *Manager) finishRefreshJob(job *authRefreshJob, retryAt time.Time, queue
 	m.queueRefreshReschedule(job.id)
 }
 
-type authRefreshLock struct {
-	mu sync.Mutex
+// Request preparation can rotate credentials too. Serialize both operations
+// by login while allowing a canceled waiter to leave immediately.
+func (m *Manager) lockRefreshContext(ctx context.Context, id string) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	value, _ := m.refreshLocks.LoadOrStore(id, semaphore.NewWeighted(1))
+	gate := value.(*semaphore.Weighted)
+	// Preserve the executor's cancellation policy when there is no wait.
+	if !gate.TryAcquire(1) {
+		if errAcquire := gate.Acquire(ctx, 1); errAcquire != nil {
+			return nil, errAcquire
+		}
+	}
+	return func() { gate.Release(1) }, nil
 }
 
 func authOuterAccessToken(auth *Auth) string {
@@ -1419,14 +1482,11 @@ func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessT
 		m.markRejectedAccessToken(id, failedAccessToken)
 	}
 
-	lockValue, _ := m.refreshLocks.LoadOrStore(id, &authRefreshLock{})
-	lock, _ := lockValue.(*authRefreshLock)
-	if lock == nil {
-		lock = &authRefreshLock{}
-		m.refreshLocks.Store(id, lock)
+	releaseRefresh, errLock := m.lockRefreshContext(ctx, id)
+	if errLock != nil {
+		return nil, errLock
 	}
-	lock.mu.Lock()
-	defer lock.mu.Unlock()
+	defer releaseRefresh()
 
 	m.mu.RLock()
 	auth := m.auths[id].Clone()
@@ -1440,6 +1500,9 @@ func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessT
 	m.mu.RUnlock()
 	if auth == nil || exec == nil {
 		return nil, errors.New("auth or executor not found")
+	}
+	if m.claudeRefreshUnavailable(auth) {
+		return nil, errors.New("auth does not support token refresh")
 	}
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
 		if resolver, okResolver := store.(interface {
@@ -1598,6 +1661,29 @@ func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessT
 	defer finishRefresh()
 	updated, err := exec.Refresh(trackedCtx, base.Clone())
 	now := time.Now()
+	// A rotation or an explicit account hold must survive caller cancellation.
+	// Commit its result with context values intact; keep epoch checks and save ordering.
+	commitCtx := withAutoRefreshPersistDone(context.WithoutCancel(ctx), func() {
+		finishRefresh() // before hooks run: one of them may shut the hub down
+		if onPersistDone != nil {
+			onPersistDone()
+		}
+	})
+	if errors.Is(err, ErrClaudeAccountOnHold) && strings.EqualFold(base.Provider, "claude") {
+		held := base.Clone()
+		held.Disabled = true
+		held.Status = StatusDisabled
+		if held.Metadata == nil {
+			held.Metadata = make(map[string]any)
+		}
+		held.Metadata["disabled_reason"] = claudeAccountOnHold
+		// Reuse the refresh transaction so a late denial cannot disable a
+		// replacement login or discard an operator's intervening edits.
+		if _, errUpdate := m.UpdateRefreshedAuth(commitCtx, base, held); errUpdate != nil {
+			return nil, errors.Join(err, errUpdate)
+		}
+		return nil, err
+	}
 	isRefreshDeferred := errors.Is(err, baseauth.ErrRefreshDeferred) || errors.Is(err, codex.ErrSIWCRefreshDeferred)
 	refreshCanceled := (errors.Is(err, context.Canceled) || isRefreshDeferred) && !codex.IsRefreshOutcomeUnknown(err)
 	if refreshCanceled {
@@ -1923,14 +2009,6 @@ func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessT
 	if m.shouldRefresh(updated, now) {
 		updated.NextRefreshAfter = now.Add(refreshIneffectiveBackoff)
 	}
-	// A successful refresh may have rotated upstream tokens after cancellation.
-	// Commit its result with context values intact; keep epoch checks and save ordering.
-	commitCtx := withAutoRefreshPersistDone(context.WithoutCancel(ctx), func() {
-		finishRefresh() // before hooks run: one of them may shut the hub down
-		if onPersistDone != nil {
-			onPersistDone()
-		}
-	})
 	saved, errUpdate := m.UpdateRefreshedAuth(commitCtx, base, updated)
 	if errUpdate != nil {
 		// Warn, not debug: a restart after a lost persist fails with invalid_grant.
@@ -1995,7 +2073,7 @@ func (m *Manager) ForceRefreshAll(ctx context.Context) []ForceRefreshResult {
 	m.mu.RLock()
 	ids := make([]string, 0, len(m.auths))
 	for id, auth := range m.auths {
-		if auth != nil && !auth.Disabled && (authHasRefreshCredential(auth) || auth.Runtime != nil) {
+		if auth != nil && !auth.Disabled && auth.Status != StatusDisabled && !m.claudeRefreshUnavailable(auth) && (authHasRefreshCredential(auth) || auth.Runtime != nil) {
 			ids = append(ids, id)
 		}
 	}

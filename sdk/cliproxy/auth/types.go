@@ -70,7 +70,7 @@ type Auth struct {
 	FileName string `json:"-"`
 	// Storage holds the token persistence implementation used during login flows.
 	Storage baseauth.TokenStorage `json:"-"`
-	// CodexRefreshPatch carries an immutable pending credential update, never configuration.
+	// CodexRefreshPatch shares a credential update and its commit status across clones.
 	CodexRefreshPatch *codex.CredentialRefreshPatch `json:"-"`
 	// Label is an optional human readable label for logging.
 	Label string `json:"label,omitempty"`
@@ -924,7 +924,9 @@ func (a *Auth) AccountInfo() (string, string) {
 	if a == nil {
 		return "", ""
 	}
-	switch a.AuthKind() {
+	baseauth.MetadataMu.RLock()
+	defer baseauth.MetadataMu.RUnlock()
+	switch a.authKindLocked() {
 	case AuthKindOAuth:
 		if a.Metadata != nil {
 			if v, ok := a.Metadata["email"].(string); ok {
@@ -955,6 +957,12 @@ func (a *Auth) AccountInfo() (string, string) {
 
 // IsCodexUseSIWC reports whether a Codex auth record is configured to use its nested "siwc" section.
 func IsCodexUseSIWC(a *Auth) bool {
+	baseauth.MetadataMu.RLock()
+	defer baseauth.MetadataMu.RUnlock()
+	return isCodexUseSIWCLocked(a)
+}
+
+func isCodexUseSIWCLocked(a *Auth) bool {
 	if a == nil {
 		return false
 	}

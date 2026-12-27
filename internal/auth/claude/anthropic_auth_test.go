@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	coreauth "github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -627,5 +629,37 @@ func TestUpdateTokenStoragePreservesAccountWhenRefreshOmitsIt(t *testing.T) {
 	}
 	if storage.OrganizationUUID != "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" || storage.OrganizationName != "Example Org" {
 		t.Fatalf("organization = %q/%q, want preserved", storage.OrganizationUUID, storage.OrganizationName)
+	}
+}
+
+func TestStructuredClaudeAccountHold(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"error":"invalid_grant","error_description":"account_on_hold"}`, true},
+		{`{"error":"invalid_grant","error_uri":"https://claude.ai/restricted/account"}`, true},
+		{`{"error":"invalid_grant","error_uri":"https://claude.ai.invalid/restricted"}`, false},
+		{`{"error":"invalid_grant","error_description":"bad grant"}`, false},
+		{`{"error":"invalid_request","error_description":"account_on_hold"}`, false},
+		{`account_on_hold`, false},
+	} {
+		if got := isAccountHold([]byte(tc.body)); got != tc.want {
+			t.Errorf("isAccountHold(%s) = %v, want %v", tc.body, got, tc.want)
+		}
+	}
+}
+
+func TestClaudeRefreshReportsAccountHoldWithoutRetry(t *testing.T) {
+	var calls atomic.Int32
+	client := &ClaudeAuth{httpClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		resp := jsonResponse(req, `{"error":"invalid_grant","error_description":"account_on_hold"}`)
+		resp.StatusCode = http.StatusBadRequest
+		return resp, nil
+	})}}
+	_, err := client.RefreshTokensWithRetry(t.Context(), "held-grant", 3)
+	if !errors.Is(err, coreauth.ErrClaudeAccountOnHold) || calls.Load() != 1 {
+		t.Fatalf("expected one terminal account hold, got %d calls and %v", calls.Load(), err)
 	}
 }

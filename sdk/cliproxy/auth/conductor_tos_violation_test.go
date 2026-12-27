@@ -5,6 +5,10 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	internalconfig "github.com/rune-oai/t3code-proxy/internal/config"
+	"github.com/rune-oai/t3code-proxy/internal/registry"
+	cliproxyexecutor "github.com/rune-oai/t3code-proxy/sdk/cliproxy/executor"
 )
 
 func TestApplyAuthFailureState_TOSViolationIsAlwaysTerminal(t *testing.T) {
@@ -467,5 +471,70 @@ func TestMarkResult_TOSViolation_DisableCoolingPreservesUnavailable(t *testing.T
 	}
 	if state := updated.ModelStates["gemini-4-neon"]; state == nil || state.Status != StatusDisabled || !state.Unavailable {
 		t.Fatalf("gemini-4-neon state = %+v, want StatusDisabled and Unavailable=true", state)
+	}
+}
+
+func TestAntigravityTOSViolationStopsFailover(t *testing.T) {
+	for _, stage := range []string{"discovery", "generation"} {
+		for _, mode := range []string{"execute", "stream", "count", "credits", "credits stream"} {
+			t.Run(stage+"/"+mode, func(t *testing.T) {
+				m := NewManager(nil, nil, nil)
+				const model = "claude-opus-4-6-thinking"
+				const provider = "antigravity"
+				reg := registry.GetGlobalRegistry()
+				for _, suffix := range []string{"-one", "-two"} {
+					id := t.Name() + suffix
+					auth := &Auth{ID: id, Provider: provider, Status: StatusActive}
+					if mode != "count" {
+						auth.Metadata = map[string]any{"request_scoped_errors": []internalconfig.RequestScopedErrorRule{
+							{Status: http.StatusForbidden, Match: []string{"denied"}, Action: "continue"},
+						}}
+					}
+					reg.RegisterClient(id, provider, []*registry.ModelInfo{{ID: model}})
+					t.Cleanup(func() { reg.UnregisterClient(id) })
+					if _, err := m.Register(t.Context(), auth); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				refusal := &Error{Code: "tos_violation", Message: "denied", HTTPStatus: http.StatusForbidden}
+				exec := &requestPrepareExecutor{}
+				var wantGenerations int32
+				if stage == "discovery" {
+					exec.prepareErr = refusal
+				} else {
+					exec.executeErr = refusal
+					wantGenerations = 1
+				}
+				m.RegisterExecutor(exec)
+				providers := []string{provider}
+				req := cliproxyexecutor.Request{Model: model}
+				var err error
+				switch mode {
+				case "execute":
+					_, err = m.Execute(t.Context(), providers, req, cliproxyexecutor.Options{})
+				case "stream":
+					_, err = m.ExecuteStream(t.Context(), providers, req, cliproxyexecutor.Options{Stream: true})
+				case "credits":
+					_, _, err = m.tryAntigravityCreditsExecute(t.Context(), req, cliproxyexecutor.Options{})
+				case "credits stream":
+					_, _, err = m.tryAntigravityCreditsExecuteStream(t.Context(), req, cliproxyexecutor.Options{Stream: true})
+				case "count":
+					_, err = m.ExecuteCount(t.Context(), providers, req, cliproxyexecutor.Options{})
+				}
+				if errorCodeFromError(err) != "tos_violation" || exec.prepareCalls.Load() != 1 || exec.executeCalls.Load() != wantGenerations {
+					t.Fatalf("discovery attempts = %d, generation attempts = %d, error = %v", exec.prepareCalls.Load(), exec.executeCalls.Load(), err)
+				}
+				disabled := 0
+				for _, auth := range m.List() {
+					if auth.Disabled {
+						disabled++
+					}
+				}
+				if disabled != 1 {
+					t.Fatalf("disabled %d accounts, want only the suspended account", disabled)
+				}
+			})
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/rune-oai/t3code-proxy/internal/auth/antigravity"
 	"github.com/rune-oai/t3code-proxy/internal/runtime/executor/helps"
 	"github.com/rune-oai/t3code-proxy/internal/thinking"
 	"github.com/rune-oai/t3code-proxy/internal/util"
@@ -22,7 +23,7 @@ import (
 func (e *AntigravityExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
 	if antigravityInTOSPause(e.cfg, auth) {
-		return cliproxyexecutor.Response{}, statusErr{code: http.StatusServiceUnavailable, msg: "antigravity pool paused after TOS_VIOLATION"}
+		return cliproxyexecutor.Response{}, newAntigravityTOSPauseError()
 	}
 
 	responseFormat := cliproxyexecutor.ResponseFormatOrSource(opts)
@@ -137,17 +138,18 @@ func (e *AntigravityExecutor) CountTokens(ctx context.Context, auth *cliproxyaut
 		return cliproxyexecutor.Response{}, errRead
 	}
 
-	if httpResp.StatusCode >= http.StatusOK && httpResp.StatusCode < http.StatusMultipleChoices {
+	statusCode := antigravity.ResponseStatus(httpResp.StatusCode, bodyBytes)
+	if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
 		count := ojson.GetBytesNoCopy(bodyBytes, "totalTokens").Int()
 		translated := sdktranslator.TranslateTokenCount(respCtx, to, responseFormat, count, bodyBytes)
 		return cliproxyexecutor.Response{Payload: translated, Headers: httpResp.Header.Clone()}, nil
 	}
 
-	if httpResp.StatusCode == http.StatusForbidden {
+	if statusCode == http.StatusForbidden {
 		e.applyAntigravityTOSState(e.cfg, auth, bodyBytes)
 	}
-	sErr := newAntigravityStatusErr(httpResp.StatusCode, bodyBytes)
-	if httpResp.StatusCode == http.StatusTooManyRequests {
+	sErr := newAntigravityStatusErr(statusCode, bodyBytes)
+	if statusCode == http.StatusTooManyRequests {
 		closeAntigravityAuthIdleTransports(auth)
 		if retryAfter, parseErr := helps.ParseRetryDelay(bodyBytes); parseErr == nil && retryAfter != nil {
 			sErr.retryAfter = retryAfter

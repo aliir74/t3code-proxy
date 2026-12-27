@@ -344,3 +344,11 @@ func TestClaudeExecutorPrepareRequestAuthEmptyAccountUUIDInProfileFallback(t *te
 		t.Fatal("ShouldPrepareRequestAuth() = true after identity was populated")
 	}
 }
+
+func TestClaudeExecutorRefreshIgnoresBlankTokens(t *testing.T) {
+	auth := &cliproxyauth.Auth{Provider: "claude", Metadata: map[string]any{"refresh_token": " \n", "refreshToken": "\t "}}
+	got, err := NewClaudeExecutor(&config.Config{}).Refresh(t.Context(), auth)
+	if err != nil || got != auth {
+		t.Fatalf("expected unchanged login, got error %v", err)
+	}
+}

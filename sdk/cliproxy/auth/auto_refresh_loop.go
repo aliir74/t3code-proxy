@@ -403,10 +403,10 @@ func (l *authAutoRefreshLoop) remove(authID string) {
 	delete(l.index, authID)
 }
 
-// nextRefreshCheckAt excludes local Codex credentials that cannot renew before
+// nextRefreshCheckAt excludes local Codex and Claude credentials that cannot renew before
 // evaluating generic expiry-based scheduling. Home can renew without a local RT.
 func (m *Manager) nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time.Time, bool) {
-	if m.codexAutoRefreshUnavailable(auth, now) {
+	if m.codexAutoRefreshUnavailable(auth, now) || m.claudeRefreshUnavailable(auth) {
 		return time.Time{}, false
 	}
 	return nextRefreshCheckAt(now, auth, interval)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	baseauth "github.com/rune-oai/t3code-proxy/internal/auth"
+	"github.com/rune-oai/t3code-proxy/internal/auth/antigravity"
 	"github.com/rune-oai/t3code-proxy/internal/config"
 	"github.com/rune-oai/t3code-proxy/internal/runtime/executor/helps"
 	sdkAuth "github.com/rune-oai/t3code-proxy/sdk/auth"
@@ -49,6 +50,9 @@ func (e *AntigravityExecutor) PrepareRequestAuth(ctx context.Context, auth *clip
 		return nil, nil
 	}
 
+	if antigravityInTOSPause(e.cfg, auth) {
+		return nil, newAntigravityTOSPauseError()
+	}
 	updated := auth.Clone()
 	token, refreshedAuth, errToken := e.ensureAccessToken(ctx, updated)
 	if errToken != nil {
@@ -63,6 +67,9 @@ func (e *AntigravityExecutor) PrepareRequestAuth(ctx context.Context, auth *clip
 
 	projectID, errProject := e.fetchAntigravityProjectID(ctx, updated, token)
 	if errProject != nil {
+		if denial, ok := errors.AsType[statusErr](errProject); ok && denial.IsTerminalTOSViolation() {
+			return nil, errProject
+		}
 		return nil, missingAntigravityProjectIDError(errProject)
 	}
 	if projectID == "" {
@@ -150,6 +157,9 @@ func (e *AntigravityExecutor) refreshToken(ctx context.Context, auth *cliproxyau
 	auth.Metadata["expired"] = now.Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339)
 	auth.Metadata["type"] = antigravityAuthType
 	if errProject := e.ensureAntigravityProjectID(ctx, auth, tokenResp.AccessToken); errProject != nil {
+		if denial, ok := errors.AsType[statusErr](errProject); ok && denial.IsTerminalTOSViolation() {
+			return auth, errProject
+		}
 		log.Warnf("antigravity executor: ensure project id failed: %v", errProject)
 	}
 	e.queueAntigravityCreditsRefresh(ctx, auth, tokenResp.AccessToken, 0)
@@ -308,6 +318,13 @@ func (e *AntigravityExecutor) fetchAntigravityProjectID(ctx context.Context, aut
 	tracedClient := helps.WithAntigravityHTTPClientTrace(httpClient, auth, "project_discovery")
 	projectID, errFetch := sdkAuth.FetchAntigravityProjectID(acquisitionCtx, token, tracedClient)
 	if errFetch != nil {
+		if refusal, ok := errors.AsType[*antigravity.HTTPStatusError](errFetch); ok && refusal.StatusCode() == http.StatusForbidden {
+			denial := newAntigravityStatusErr(http.StatusForbidden, refusal.Body)
+			if denial.IsTerminalTOSViolation() {
+				e.applyAntigravityTOSState(e.cfg, auth, refusal.Body)
+				return "", denial
+			}
+		}
 		return "", errFetch
 	}
 	return strings.TrimSpace(projectID), nil

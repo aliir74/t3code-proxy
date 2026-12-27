@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/rune-oai/t3code-proxy/internal/auth/antigravity"
 	"github.com/rune-oai/t3code-proxy/internal/config"
 	homekv "github.com/rune-oai/t3code-proxy/internal/home"
 	"github.com/rune-oai/t3code-proxy/internal/runtime/executor/helps"
+	"github.com/rune-oai/t3code-proxy/internal/util"
 	cliproxyauth "github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/singleflight"
@@ -367,40 +369,49 @@ type antigravityTOSViolation struct {
 	AppealURLText string
 }
 
-// parseAntigravityTOSViolation extracts the TOS_VIOLATION signature from a
-// Google RPC error body. It returns nil for any other shape, including
-// transient 429 quota errors and non-TOS 403s.
+// parseAntigravityTOSViolation handles Google RPC errors on an HTTP or
+// in-band 403. The response may omit the redundant code and status fields.
 func parseAntigravityTOSViolation(body []byte) *antigravityTOSViolation {
-	if len(body) == 0 {
+	if !ojson.ValidBytes(body) {
 		return nil
 	}
-	code := int(ojson.GetBytesNoCopy(body, "error.code").Int())
-	if code != http.StatusForbidden {
+	rpc := util.ParseGJSONBytesNoCopy(body)
+	if nested := rpc.Get("error"); nested.Exists() {
+		rpc = nested
+	}
+	if code := rpc.Get("code"); code.Exists() && code.Int() != http.StatusForbidden {
 		return nil
 	}
-	status := strings.TrimSpace(ojson.GetBytesNoCopy(body, "error.status").String())
-	if !strings.EqualFold(status, "PERMISSION_DENIED") {
+	if status := rpc.Get("status"); status.Exists() && !strings.EqualFold(strings.TrimSpace(status.String()), "PERMISSION_DENIED") {
 		return nil
 	}
-	details := ojson.GetBytesNoCopy(body, "error.details")
-	if !details.Exists() || !details.IsArray() {
+	details := rpc.Get("details")
+	if !details.IsArray() {
 		return nil
 	}
+	var violation *antigravityTOSViolation
 	for _, detail := range details.Array() {
 		if detail.Get("@type").String() != "type.googleapis.com/google.rpc.ErrorInfo" {
 			continue
 		}
-		reason := strings.TrimSpace(detail.Get("reason").String())
-		if !strings.EqualFold(reason, "TOS_VIOLATION") {
+		switch strings.ToUpper(strings.TrimSpace(detail.Get("reason").String())) {
+		case "TOS_VIOLATION", "TOS_VIOLATION_CONTACT_SUPPORT", "WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT":
+		default:
 			continue
 		}
+		if violation == nil {
+			violation = &antigravityTOSViolation{}
+		}
+		// Some responses put the appeal link on a later ErrorInfo.
 		meta := detail.Get("metadata")
-		return &antigravityTOSViolation{
-			AppealURL:     strings.Clone(strings.TrimSpace(meta.Get("appeal_url").String())),
-			AppealURLText: strings.Clone(strings.TrimSpace(meta.Get("appeal_url_link_text").String())),
+		if violation.AppealURL == "" {
+			violation.AppealURL = strings.Clone(strings.TrimSpace(meta.Get("appeal_url").Str))
+		}
+		if violation.AppealURLText == "" {
+			violation.AppealURLText = strings.Clone(strings.TrimSpace(meta.Get("appeal_url_link_text").Str))
 		}
 	}
-	return nil
+	return violation
 }
 
 func newAntigravityStatusErr(statusCode int, body []byte) statusErr {
@@ -593,7 +604,7 @@ func (e *AntigravityExecutor) updateAntigravityCreditsBalance(ctx context.Contex
 }
 
 func (e *AntigravityExecutor) updateAntigravityCreditsBalanceForTask(ctx context.Context, auth *cliproxyauth.Auth, accessToken string, task *antigravityCreditsRefreshTask) {
-	if auth == nil || strings.TrimSpace(auth.ID) == "" {
+	if auth == nil || strings.TrimSpace(auth.ID) == "" || auth.Disabled || antigravityInTOSPause(e.cfg, auth) {
 		return
 	}
 	token := strings.TrimSpace(accessToken)
@@ -638,8 +649,12 @@ func (e *AntigravityExecutor) updateAntigravityCreditsBalanceForTask(ctx context
 	}()
 
 	bodyBytes, errRead := io.ReadAll(httpResp.Body)
-	if errRead != nil || httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices {
-		log.Debugf("antigravity executor: loadCodeAssist returned status %d, err=%v", httpResp.StatusCode, errRead)
+	statusCode := antigravity.ResponseStatus(httpResp.StatusCode, bodyBytes)
+	if errRead == nil && statusCode == http.StatusForbidden && ctx.Err() == nil {
+		e.applyAntigravityTOSState(e.cfg, auth, bodyBytes)
+	}
+	if errRead != nil || statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
+		log.Debugf("antigravity executor: loadCodeAssist returned status %d, err=%v", statusCode, errRead)
 		return
 	}
 
@@ -935,6 +950,11 @@ func markAntigravityTOSPause(cfg *config.Config, auth *cliproxyauth.Auth) {
 		}
 	}
 	log.Warnf("antigravity executor: TOS_VIOLATION pause armed for %s (pool-wide until %s)", window, until.Format(time.RFC3339))
+}
+
+// A pool pause applies to the request. Healthy siblings should not cool down.
+func newAntigravityTOSPauseError() *cliproxyauth.Error {
+	return cliproxyauth.NewRequestScopedError("antigravity pool paused after TOS_VIOLATION", http.StatusServiceUnavailable)
 }
 
 // antigravityInTOSPause reports whether the Antigravity pool is currently under

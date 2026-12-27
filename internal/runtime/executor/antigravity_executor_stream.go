@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/rune-oai/t3code-proxy/internal/auth/antigravity"
 	"github.com/rune-oai/t3code-proxy/internal/clienterror"
 	"github.com/rune-oai/t3code-proxy/internal/runtime/executor/helps"
 	"github.com/rune-oai/t3code-proxy/internal/thinking"
@@ -48,7 +49,7 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
 
 	if antigravityInTOSPause(e.cfg, auth) {
-		return nil, statusErr{code: http.StatusServiceUnavailable, msg: "antigravity pool paused after TOS_VIOLATION"}
+		return nil, newAntigravityTOSPauseError()
 	}
 	ctx = context.WithValue(ctx, "alt", "")
 
@@ -305,11 +306,7 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 			if payload == nil {
 				continue
 			}
-			if errorResult := ojson.GetBytesNoCopy(payload, "error"); errorResult.Exists() {
-				statusCode := int(errorResult.Get("code").Int())
-				if statusCode < http.StatusBadRequest || statusCode > 599 {
-					statusCode = http.StatusBadGateway
-				}
+			if statusCode := antigravity.ResponseStatus(http.StatusOK, payload); statusCode != http.StatusOK {
 				if statusCode == http.StatusForbidden {
 					e.applyAntigravityTOSState(e.cfg, auth, payload)
 				}

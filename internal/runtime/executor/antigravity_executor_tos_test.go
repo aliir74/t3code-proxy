@@ -2,9 +2,11 @@ package executor
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,5 +255,117 @@ func TestAntigravityClaudeNonStream_MultiLineSSEErrorIsTerminal(t *testing.T) {
 	sErr, ok := err.(statusErr)
 	if !ok || !sErr.IsTerminalTOSViolation() {
 		t.Fatalf("err = %v (%T), want terminal tos_violation statusErr", err, err)
+	}
+}
+
+func TestAntigravityTOSContactSupport(t *testing.T) {
+	for _, reason := range []string{"TOS_VIOLATION_CONTACT_SUPPORT", "WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT"} {
+		t.Run(reason, func(t *testing.T) {
+			details := `[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"` + reason + `"},
+				{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION","metadata":{"appeal_url":"https://example.com/appeal"}}]`
+			for _, body := range []string{
+				strings.Replace(antigravityTOSBody, "TOS_VIOLATION", reason, 1),
+				`{"error":{"details":` + details + `}}`,
+				`{"details":` + details + `}`,
+			} {
+				err := newAntigravityStatusErr(http.StatusForbidden, []byte(body))
+				if !err.IsTerminalTOSViolation() || !err.IsCredentialScoped() || err.TOSAppealMetadata()["tos_appeal_url"] == "" {
+					t.Fatalf("expected terminal credential error with appeal for %s", body)
+				}
+				if newAntigravityStatusErr(http.StatusTooManyRequests, []byte(body)).IsTerminalTOSViolation() {
+					t.Fatal("deactivated a credential on HTTP 429")
+				}
+			}
+		})
+	}
+	for _, body := range []string{
+		`{"details":[{"reason":"TOS_VIOLATION"}]}`,
+		`{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"NOT_TOS_VIOLATION"}]}`,
+		`{"error":{"code":429,"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION"}]}}`,
+	} {
+		if newAntigravityStatusErr(http.StatusForbidden, []byte(body)).IsTerminalTOSViolation() {
+			t.Fatalf("unexpected terminal refusal for %s", body)
+		}
+	}
+}
+
+func TestAntigravityTOSPauseCoversCreditsAndDirectRequests(t *testing.T) {
+	resetAntigravityCreditsRetryState()
+	t.Cleanup(resetAntigravityCreditsRetryState)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(antigravityTOSBody))
+	}))
+	defer server.Close()
+	cfg := &config.Config{}
+	cfg.Antigravity.TOSPauseWindow = "1h"
+	exec := NewAntigravityExecutor(cfg)
+	auth := &cliproxyauth.Auth{
+		ID: t.Name(), Provider: "antigravity",
+		Attributes: map[string]string{"base_url": server.URL},
+		Metadata:   map[string]any{"access_token": "token", "expired": time.Now().Add(time.Hour).Format(time.RFC3339)},
+	}
+	exec.updateAntigravityCreditsBalance(t.Context(), auth, "token")
+	if !antigravityInTOSPause(cfg, auth) {
+		t.Fatal("credits refusal did not arm the configured pause")
+	}
+	exec.updateAntigravityCreditsBalance(t.Context(), auth, "token")
+	req := httptest.NewRequest(http.MethodGet, server.URL, nil)
+	_, err := exec.HttpRequest(t.Context(), auth, req)
+	if status, ok := err.(*cliproxyauth.Error); !ok || !status.IsRequestScoped() || status.StatusCode() != http.StatusServiceUnavailable || calls.Load() != 1 {
+		t.Fatalf("attempts = %d, error = %v, want only the initial credits request", calls.Load(), err)
+	}
+}
+
+func TestAntigravityTOSInBandRefusal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(antigravityTOSBody))
+	}))
+	defer server.Close()
+	exec := NewAntigravityExecutor(&config.Config{})
+	auth := &cliproxyauth.Auth{
+		ID: t.Name(), Provider: "antigravity",
+		Attributes: map[string]string{"base_url": server.URL},
+		Metadata:   map[string]any{"access_token": "token", "project_id": "test", "expired": time.Now().Add(time.Hour).Format(time.RFC3339)},
+	}
+	req := cliproxyexecutor.Request{Model: "gemini-3-flash", Payload: []byte(`{"request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)}
+	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatAntigravity}
+	for name, call := range map[string]func(context.Context, *cliproxyauth.Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (cliproxyexecutor.Response, error){
+		"execute": exec.Execute, "count": exec.CountTokens,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := call(t.Context(), auth, req, opts)
+			if status, ok := err.(statusErr); !ok || !status.IsTerminalTOSViolation() || status.StatusCode() != http.StatusForbidden {
+				t.Fatalf("expected terminal HTTP 403, got %v", err)
+			}
+		})
+	}
+}
+
+func TestAntigravityTOSProjectDiscovery(t *testing.T) {
+	resetAntigravityCreditsRetryState()
+	t.Cleanup(resetAntigravityCreditsRetryState)
+	cfg := &config.Config{}
+	cfg.Antigravity.TOSPauseWindow = "1h"
+	auth := &cliproxyauth.Auth{
+		ID: t.Name(), Provider: "antigravity",
+		Metadata: map[string]any{"access_token": "token", "expired": time.Now().Add(time.Hour).Format(time.RFC3339)},
+	}
+	var calls atomic.Int32
+	ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(antigravityTOSBody))}, nil
+	}))
+	exec := NewAntigravityExecutor(cfg)
+	_, err := exec.PrepareRequestAuth(ctx, auth)
+	if status, ok := err.(statusErr); !ok || !status.IsTerminalTOSViolation() || status.TOSAppealMetadata()["tos_appeal_url"] == "" {
+		t.Fatalf("expected project refusal and appeal, got %v", err)
+	}
+	_, err = exec.PrepareRequestAuth(ctx, auth)
+	if status, ok := err.(*cliproxyauth.Error); !ok || !status.IsRequestScoped() || calls.Load() != 1 {
+		t.Fatalf("expected a pause without another attempt, got %v after %d calls", err, calls.Load())
 	}
 }
