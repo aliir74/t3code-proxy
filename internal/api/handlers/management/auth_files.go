@@ -306,16 +306,20 @@ func matchesAuthFileLookup(auth *coreauth.Auth, name string, authIndex string) b
 }
 
 func (h *Handler) lookupAuthFile(name string, authIndex string) (*coreauth.Auth, bool) {
+	return lookupAuthFile(h.authManagerSnapshot(), name, authIndex)
+}
+
+func lookupAuthFile(manager *coreauth.Manager, name, authIndex string) (*coreauth.Auth, bool) {
 	name = strings.TrimSpace(name)
 	authIndex = strings.TrimSpace(authIndex)
-	if h == nil || h.authManager == nil || (name == "" && authIndex == "") {
+	if manager == nil || (name == "" && authIndex == "") {
 		return nil, false
 	}
 	if authIndex == "" {
-		if auth, ok := h.authManager.GetByID(name); ok {
+		if auth, ok := manager.GetByID(name); ok {
 			return auth, true
 		}
-		auths := h.authManager.List()
+		auths := manager.List()
 		for _, auth := range auths {
 			if auth != nil && strings.TrimSpace(auth.FileName) == name {
 				return auth, true
@@ -323,7 +327,7 @@ func (h *Handler) lookupAuthFile(name string, authIndex string) (*coreauth.Auth,
 		}
 		return nil, false
 	}
-	auths := h.authManager.List()
+	auths := manager.List()
 	for _, auth := range auths {
 		if matchesAuthFileLookup(auth, name, authIndex) {
 			return auth, true

@@ -8,12 +8,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/rune-oai/t3code-proxy/internal/clienterror"
+	coreauth "github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
 )
 
 // RefreshAuthFiles triggers active refresh for a single auth file or all auth files.
 // Accepts query parameters (?all=true, ?name=file.json) or JSON body ({"all": true, "name": "file.json"}).
 func (h *Handler) RefreshAuthFiles(c *gin.Context) {
-	if h.authManager == nil {
+	manager := h.authManagerSnapshot()
+	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -42,7 +44,12 @@ func (h *Handler) RefreshAuthFiles(c *gin.Context) {
 	ctx := c.Request.Context()
 
 	if req.All {
-		results := h.authManager.ForceRefreshAll(ctx)
+		results := manager.ForceRefreshAll(ctx)
+		for i := range results {
+			if results[i].Error != "" {
+				results[i].Error = coreauth.SanitizeRenewalMessage(results[i].Error)
+			}
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"ok":      true,
 			"results": results,
@@ -56,16 +63,16 @@ func (h *Handler) RefreshAuthFiles(c *gin.Context) {
 		return
 	}
 
-	targetAuth, ok := h.lookupAuthFile(name, req.AuthIndex)
+	targetAuth, ok := lookupAuthFile(manager, name, req.AuthIndex)
 	if !ok || targetAuth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
 	}
 
-	refreshed, err := h.authManager.ForceRefreshAuth(ctx, targetAuth.ID)
+	refreshed, err := manager.ForceRefreshAuth(ctx, targetAuth.ID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
+			"error": coreauth.SanitizeRenewalMessage(err.Error()),
 		})
 		return
 	}

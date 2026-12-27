@@ -29,7 +29,8 @@ import (
 
 // PatchAuthFileStatus toggles the disabled state of an auth file
 func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
-	if h.authManager == nil {
+	manager := h.authManagerSnapshot()
+	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -65,7 +66,7 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 
 	ctx := c.Request.Context()
 
-	targetAuth, _ := h.lookupAuthFile(name, authIndex)
+	targetAuth, _ := lookupAuthFile(manager, name, authIndex)
 	if targetAuth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
@@ -77,7 +78,7 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": errPluginVirtualAuth.Error()})
 			return
 		}
-		hookAuths, errPatch := h.patchPluginVirtualSourceStatus(ctx, targetAuth, *req.Disabled)
+		hookAuths, errPatch := patchPluginVirtualSourceStatus(ctx, manager, targetAuth, *req.Disabled)
 		if errPatch != nil {
 			status := http.StatusInternalServerError
 			if errors.Is(errPatch, errAuthFileNotFound) || os.IsNotExist(errPatch) {
@@ -128,7 +129,7 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 		return
 	}
 
-	updatedAuth, committed, errModify := h.authManager.Modify(ctx, targetAuth.ID, targetAuth.RegistrationEpoch, func(current *coreauth.Auth) error {
+	updatedAuth, committed, errModify := manager.Modify(ctx, targetAuth.ID, targetAuth.RegistrationEpoch, func(current *coreauth.Auth) error {
 		applyAuthDisabledState(current, *req.Disabled)
 		return nil
 	})
@@ -153,8 +154,8 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 
 // patchPluginVirtualSourceStatus toggles disabled on a plugin multi-auth source file and all
 // runtime auths expanded from it. Virtual project children cannot be toggled independently.
-func (h *Handler) patchPluginVirtualSourceStatus(ctx context.Context, targetAuth *coreauth.Auth, disabled bool) ([]*coreauth.Auth, error) {
-	if h == nil || h.authManager == nil || targetAuth == nil {
+func patchPluginVirtualSourceStatus(ctx context.Context, manager *coreauth.Manager, targetAuth *coreauth.Auth, disabled bool) ([]*coreauth.Auth, error) {
+	if manager == nil || targetAuth == nil {
 		return nil, fmt.Errorf("core auth manager unavailable")
 	}
 	sourcePath := strings.TrimSpace(authAttribute(targetAuth, coreauth.AttributeVirtualSource))
@@ -172,7 +173,7 @@ func (h *Handler) patchPluginVirtualSourceStatus(ctx context.Context, targetAuth
 	}
 	now := time.Now()
 	hookAuths := make([]*coreauth.Auth, 0)
-	for _, auth := range h.authManager.List() {
+	for _, auth := range manager.List() {
 		if auth == nil {
 			continue
 		}
@@ -180,7 +181,7 @@ func (h *Handler) patchPluginVirtualSourceStatus(ctx context.Context, targetAuth
 			!sameAuthFilePath(authAttribute(auth, coreauth.AttributeVirtualSource), sourcePath) {
 			continue
 		}
-		updated, committed, errUpdate := h.authManager.Modify(ctx, auth.ID, auth.RegistrationEpoch, func(current *coreauth.Auth) error {
+		updated, committed, errUpdate := manager.Modify(ctx, auth.ID, auth.RegistrationEpoch, func(current *coreauth.Auth) error {
 			applyAuthDisabledState(current, disabled)
 			current.UpdatedAt = now
 			return nil
