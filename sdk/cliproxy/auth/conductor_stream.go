@@ -222,20 +222,38 @@ func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, provider, re
 				return true
 			}
 		}
-		drainCanceled := func() {
+		// drainCanceled keeps reading once the client is gone, because the provider's failure can
+		// still be on its way. It reads apart from this goroutine, so the client's stream closes
+		// at once. A failure counts as usual when the client left between chunks. After a chunk
+		// that could not be delivered, only a limit of the account does.
+		drainCanceled := func(betweenChunks bool) {
+			record := func(err error) {
+				if betweenChunks {
+					forward = false
+					emit(cliproxyexecutor.StreamChunk{Err: err})
+					return
+				}
+				failed = true
+				m.recordCanceledUpstreamCooldown(ctx, auth, provider, resultModel, routeModel, opts, err, ephemeralResult, executionSeq)
+			}
 			// A terminal quota error can already be queued behind a handshake.
 			// Inspect the buffered tail before releasing the stream to the caller.
 			for pending := len(remaining); !failed && pending > 0; pending-- {
 				if err := (<-remaining).Err; err != nil {
-					m.recordCanceledUpstreamCooldown(ctx, auth, provider, resultModel, routeModel, opts, err, ephemeralResult, executionSeq)
-					break
+					record(err)
 				}
 			}
-			discardStreamChunks(remaining)
+			go func() {
+				for chunk := range remaining {
+					if chunk.Err != nil && !failed {
+						record(chunk.Err)
+					}
+				}
+			}()
 		}
 		for _, chunk := range buffered {
 			if ok := emit(chunk); !ok {
-				drainCanceled()
+				drainCanceled(false)
 				return
 			}
 		}
@@ -252,7 +270,7 @@ func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, provider, re
 				default:
 					select {
 					case <-ctx.Done():
-						drainCanceled()
+						drainCanceled(true)
 						return
 					case chunk, open = <-remaining:
 					}
@@ -264,7 +282,7 @@ func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, provider, re
 				break
 			}
 			if ok := emit(chunk); !ok {
-				drainCanceled()
+				drainCanceled(false)
 				return
 			}
 		}
