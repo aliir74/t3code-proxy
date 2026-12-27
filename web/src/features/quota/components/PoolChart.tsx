@@ -18,8 +18,14 @@ import {
   type PointerEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { dayStarts, type PoolView, type SeriesPoint } from '../poolModel';
-import { formatDayTick, formatWeekdayTime, POOL_UNITS, type PoolUnits } from '../poolFormat';
+import { dayStarts, recordedDrainRate, type PoolView, type SeriesPoint } from '../poolModel';
+import {
+  niceCeil,
+  formatDayTick,
+  formatWeekdayTime,
+  POOL_UNITS,
+  type PoolUnits,
+} from '../poolFormat';
 import styles from './PoolChart.module.scss';
 
 export interface PoolChartSeries {
@@ -31,6 +37,8 @@ export interface PoolChartSeries {
 }
 
 export interface PoolChartProps {
+  focused?: boolean;
+  rateHours?: number;
   series: readonly PoolChartSeries[];
   showAccounts: boolean;
   spanStart: number;
@@ -92,13 +100,15 @@ function valueAt(points: readonly SeriesPoint[], t: number, interpolate: boolean
 const seriesStyle = (color: string) => ({ '--series-color': color }) as CSSProperties;
 
 export function PoolChart({
-  series,
+  series: inputSeries,
+  rateHours,
   showAccounts,
   spanStart,
   spanEnd,
   now,
   locale,
   units = POOL_UNITS,
+  focused = false,
 }: PoolChartProps) {
   const { t } = useTranslation();
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -111,16 +121,36 @@ export function PoolChart({
   useLayoutEffect(() => {
     const node = wrapRef.current;
     if (!node) return;
-    const measure = () => setWidth(Math.max(280, Math.round(node.clientWidth)));
+    const measure = () => setWidth(Math.max(180, Math.round(node.clientWidth)));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
 
-  const height = width < COMPACT_WIDTH ? COMPACT_HEIGHT : HEIGHT;
+  const height = width < COMPACT_WIDTH ? COMPACT_HEIGHT : focused ? 264 : HEIGHT;
   const compact = width < COMPACT_WIDTH;
-  const plotLeft = MARGIN.left;
+  const plotLeft = rateHours ? MARGIN.left + 16 : MARGIN.left;
+  const view = inputSeries[0]?.view;
+  const rateView = useMemo(() => {
+    if (!rateHours || !view) return null;
+    const recorded = recordedDrainRate(view, rateHours);
+    const projected = view.projectedRate;
+    const peak = (points: SeriesPoint[]) => points.reduce((top, p) => Math.max(top, p.value), 0);
+    return {
+      ...view,
+      current: recorded[recorded.length - 1]?.value ?? 0,
+      max: niceCeil(Math.max(peak(recorded), peak(projected))),
+      recorded,
+      projected,
+      poolEmptyAt: null,
+      jumps: [],
+    };
+  }, [rateHours, view]);
+  const series = useMemo(
+    () => (rateView ? [{ ...inputSeries[0], view: rateView }] : inputSeries),
+    [inputSeries, rateView]
+  );
   const plotRight = width - MARGIN.right;
   const plotTop = MARGIN.top;
   const plotBottom = height - MARGIN.bottom;
@@ -161,7 +191,7 @@ export function PoolChart({
   // Jump annotations over every line, greedily thinned so labels never overlap
   // each other or the Now chip.
   const jumpLabels = useMemo(() => {
-    if (compact) return [];
+    if (compact || focused) return [];
     const out: { x: number; y: number; label: string; color: string }[] = [];
     const nowChip = nowVisible ? { x: nowX, y: plotTop - NOW_CHIP_OFFSET } : null;
     series
@@ -181,6 +211,7 @@ export function PoolChart({
     return out;
   }, [
     compact,
+    focused,
     nowVisible,
     nowX,
     plotBottom,
@@ -197,7 +228,10 @@ export function PoolChart({
   // "Empty" markers: a ring per line where its pool runs dry.
   const empties = series
     .map((line) => ({ line, at: line.view.poolEmptyAt }))
-    .filter((item): item is { line: PoolChartSeries; at: number } => item.at !== null);
+    .filter(
+      (item): item is { line: PoolChartSeries; at: number } =>
+        item.at !== null && item.at >= spanStart && item.at <= spanEnd
+    );
 
   // Hover lookup: every line's value at the hovered time.
   const hover = useMemo(() => {
@@ -223,12 +257,20 @@ export function PoolChart({
 
   const summary = series
     .map((line) =>
-      t('quota_pool.chart_summary_series', {
-        defaultValue: '{{label}}: {{current}} of {{max}} left',
-        label: line.label,
-        current: units.value(line.view.current),
-        max: units.value(line.view.max),
-      })
+      rateView
+        ? t('quota_pool.rate_summary', {
+            label: line.label,
+            hours: rateHours,
+            rate: rateView.recorded.length
+              ? units.rate(rateView.current)
+              : t('quota_pool.collecting_data'),
+          })
+        : t('quota_pool.chart_summary_series', {
+            defaultValue: '{{label}}: {{current}} of {{max}} left',
+            label: line.label,
+            current: units.value(line.view.current),
+            max: units.value(line.view.max),
+          })
     )
     .join('; ');
 
@@ -236,7 +278,7 @@ export function PoolChart({
   const tooltipFlip = hoverX !== null && hoverX > width / 2;
 
   return (
-    <div className={styles.wrap} ref={wrapRef}>
+    <div className={styles.wrap} ref={wrapRef} data-focused={focused || undefined}>
       <svg
         className={styles.svg}
         width={width}
@@ -248,6 +290,12 @@ export function PoolChart({
         onPointerLeave={() => setHoverX(null)}
       >
         <defs>
+          {focused && (
+            <linearGradient id={`${clipId}-fill`} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor="var(--pool-color)" stopOpacity="0.24" />
+              <stop offset="100%" stopColor="var(--pool-color)" stopOpacity="0" />
+            </linearGradient>
+          )}
           <clipPath id={clipId}>
             <rect
               x={plotLeft}
@@ -287,7 +335,7 @@ export function PoolChart({
               textAnchor="end"
               dy="0.32em"
             >
-              {units.value(tick)}
+              {rateView ? units.rate(tick) : units.value(tick)}
             </text>
           </g>
         ))}
@@ -309,10 +357,15 @@ export function PoolChart({
             series.map((line) => {
               const projectedArea = areaPath(line.view.projected, x, y, plotBottom);
               const recordedArea = areaPath(line.view.recorded, x, y, plotBottom);
+              const fill = focused ? { fill: `url(#${clipId}-fill)` } : undefined;
               return (
                 <g key={line.key} style={seriesStyle(line.color)}>
-                  {projectedArea && <path className={styles.areaProjected} d={projectedArea} />}
-                  {recordedArea && <path className={styles.areaRecorded} d={recordedArea} />}
+                  {projectedArea && (
+                    <path className={styles.areaProjected} style={fill} d={projectedArea} />
+                  )}
+                  {recordedArea && (
+                    <path className={styles.areaRecorded} style={fill} d={recordedArea} />
+                  )}
                 </g>
               );
             })}
@@ -428,6 +481,17 @@ export function PoolChart({
           </g>
         ))}
 
+        {rateView && !rateView.recorded.length && !rateView.projected.length && (
+          <text
+            className={styles.axisLabel}
+            x={(plotLeft + plotRight) / 2}
+            y={height / 2}
+            textAnchor="middle"
+          >
+            {t('quota_pool.collecting_data')}
+          </text>
+        )}
+
         {hover && hoverX !== null && (
           <g pointerEvents="none">
             <line
@@ -477,16 +541,18 @@ export function PoolChart({
                   aria-hidden="true"
                 />
               )}
-              {single
-                ? t('quota_pool.tooltip_left', {
-                    defaultValue: '{{value}} left',
-                    value: units.value(value as number),
-                  })
-                : t('quota_pool.tooltip_series_left', {
-                    defaultValue: '{{label}}: {{value}} left',
-                    label: line.label,
-                    value: units.value(value as number),
-                  })}
+              {rateView
+                ? units.rate(value as number)
+                : single
+                  ? t('quota_pool.tooltip_left', {
+                      defaultValue: '{{value}} left',
+                      value: units.value(value as number),
+                    })
+                  : t('quota_pool.tooltip_series_left', {
+                      defaultValue: '{{label}}: {{value}} left',
+                      label: line.label,
+                      value: units.value(value as number),
+                    })}
             </div>
           ))}
         </div>

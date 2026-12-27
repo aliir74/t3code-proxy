@@ -86,6 +86,13 @@ export function installQuotaHistoryFixture(): void {
     fixture.credentials.files.push(...extra.files.filter((file) => !known.has(file.auth_index)));
   }
   enrichAccountsFixture(fixture.credentials.files);
+  // The history endpoint and the account list agree on which logins are paused.
+  const disabled = new Set(
+    fixture.credentials.files.filter((file) => file.disabled).map((file) => file.auth_index)
+  );
+  for (const account of fixture.payload.accounts) {
+    if (disabled.has(account.auth_index)) account.disabled = true;
+  }
   const orders: Record<string, string[]> = {};
   const planWeights = {
     defaults: PLAN_WEIGHTS_FIXTURE.defaults as Record<string, Record<string, number>>,

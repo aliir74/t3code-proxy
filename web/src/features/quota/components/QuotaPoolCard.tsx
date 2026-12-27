@@ -22,11 +22,13 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import { countLogins } from '@/utils/quota/mistralBudgets';
 import { Badge } from '@/components/ui/Badge';
 import { Button, IconButton } from '@/components/ui/Button';
 import { IconSlidersHorizontal } from '@/components/ui/icons';
 import { Section } from '@/components/ui/Section';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { SegmentedControl } from '@/components/ui/Tabs';
 import { Stat } from '@/components/ui/Stat';
 import { layoutBreakpoint, useRememberedSize } from '@/hooks/useRememberedSize';
 import type { QuotaHistory } from '@/services/api';
@@ -50,6 +52,8 @@ import { PoolChart, type PoolChartSeries } from './PoolChart';
 import styles from './QuotaPoolCard.module.scss';
 
 export interface QuotaPoolCardProps {
+  chartsOnly?: boolean;
+  drainRate?: boolean;
   provider: PoolProvider;
   history: QuotaHistory;
   /** Windows drawn as lines, the provider's main window first. */
@@ -132,6 +136,7 @@ export function QuotaPoolCard(props: QuotaPoolCardProps) {
     reading = false,
   } = props;
   const { t } = useTranslation();
+  const [selectedWindow, setSelectedWindow] = useState('');
   const [weightsOpen, setWeightsOpen] = useState(false);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
@@ -321,6 +326,103 @@ export function QuotaPoolCard(props: QuotaPoolCardProps) {
       ) : null}
     </span>
   );
+
+  if (props.chartsOnly) {
+    const active = series.find((line) => line.key === selectedWindow) ?? primary;
+    const estimate = active?.view.burnEstimate;
+    const available = !loading && hasData && active;
+    const contributing = new Set(active?.view.tracks.map((track) => track.authIndex));
+    const loginCount = countLogins(
+      history.accounts.filter((account) => contributing.has(account.authIndex))
+    );
+    return (
+      <section
+        className={`${styles.panel} ${styles.focusPanel}`}
+        data-provider={provider}
+        style={poolStyle}
+        aria-label={t('quota_pool.card_label', { provider: providerLabel })}
+        aria-busy={loading}
+      >
+        <div className={styles.focusHeader}>
+          <h2 className={styles.title}>
+            {icon && <img src={icon} alt="" className={styles.icon} />}
+            {providerLabel}
+            <span className={styles.focusMeta}>
+              {t('quota_pool.accounts_count', { count: available ? loginCount : accountCount })}
+            </span>
+            {stale && lastReadAt !== null && (
+              <Badge tone="warning" title={t('quota_pool.stale_hint')}>
+                {t('quota_pool.stale', { duration: formatDuration(now - lastReadAt) })}
+              </Badge>
+            )}
+          </h2>
+          {available && multi ? (
+            <SegmentedControl
+              size="sm"
+              ariaLabel={t('quota_pool.chart_windows', { provider: providerLabel })}
+              items={series.map((line) => ({
+                value: line.key,
+                label: (
+                  <>
+                    {line.label}
+                    <span className={styles.tabTotal}>{units.value(line.view.current)}</span>
+                  </>
+                ),
+              }))}
+              value={active.key}
+              onChange={setSelectedWindow}
+            />
+          ) : (
+            <span className={styles.focusMeta}>{available ? active.label : null}</span>
+          )}
+        </div>
+        {loading ? (
+          <Skeleton className={styles.focusSkeleton} rounded={6} />
+        ) : available ? (
+          <>
+            <div className={styles.focusTotals}>
+              <div className={styles.focusValue}>
+                <strong>{units.value(active.view.current)}</strong>
+                {t('quota_pool.of_max', { max: units.value(active.view.max) })}
+              </div>
+              <div
+                className={styles.focusRate}
+                title={
+                  estimate?.ready ? estimateBasis(active.view) : t('quota_pool.burn_collecting')
+                }
+              >
+                {estimate?.ready
+                  ? t('quota_pool.burn_recent', { hours: Number(estimate.windowHours.toFixed(1)) })
+                  : t('quota_pool.burn_rate')}
+                <strong>
+                  {estimate?.ready ? units.rate(estimate.rate) : t('quota_pool.collecting_data')}
+                </strong>
+              </div>
+            </div>
+            <PoolChart
+              series={[{ ...active, color: seriesColor(0) }]}
+              showAccounts={showAccounts && !props.drainRate}
+              rateHours={props.drainRate ? burnWindowHours : undefined}
+              spanStart={spanStart}
+              spanEnd={spanEnd}
+              now={now}
+              locale={locale}
+              focused
+            />
+          </>
+        ) : (
+          <div className={styles.noData}>
+            {t(props.signInRequired ? 'quota_accounts.pool_sign_in' : 'quota_pool.no_reading')}
+            {onReadNow && (
+              <Button variant="secondary" size="sm" loading={reading} onClick={onReadNow}>
+                {t('quota_pool.read_now')}
+              </Button>
+            )}
+          </div>
+        )}
+      </section>
+    );
+  }
 
   let summary: ReactNode = null;
   if (loading) {

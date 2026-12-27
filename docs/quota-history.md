@@ -7,8 +7,17 @@ renewing caps before it sends a request.
 
 ## On the Overview page
 
-The Overview has two views, switched next to the provider tabs; both follow the provider tab and
-share the same 14-day span.
+The three views share the provider filter and a 14-day date range.
+
+**Charts** stacks providers so you can compare forecasts without opening account details.
+Select a window on each chart. A model-specific window counts only accounts reporting that
+window. A solid line shows recorded capacity. The dashed line estimates future capacity, including
+resets. Pick **1h**, **3h**, or **6h** to change the recent usage period. On phones, use
+**Chart options**. The displayed burn rate uses the actual sample period, which can expand
+to 24 hours when readings are sparse. **Collecting data** means there is no reliable rate yet.
+Switch **Remaining** to **Drain rate** to graph usage per hour. The solid line uses the
+selected period and excludes refills. The dashed line shows projected use under the scenario
+you choose in **Chart options**. Changing the forecast has no effect on routing or provider limits.
 
 **Pools.** Every provider whose accounts report a quota window that renews gets the same pool
 card: a chart of the pooled remaining quota with its projection, the time the pool runs dry (its

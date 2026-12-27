@@ -156,3 +156,35 @@
   border-radius: 1px;
   background: var(--series-color);
 }
+
+.wrap[data-focused] {
+  .areaRecorded {
+    fill-opacity: 1;
+  }
+
+  .areaProjected {
+    fill-opacity: 0.45;
+  }
+
+  .gridRule {
+    stroke-opacity: 0.65;
+  }
+
+  .dayRule {
+    stroke-opacity: 0.35;
+  }
+
+  .nowRule {
+    stroke-width: 1;
+    stroke-opacity: 0.42;
+  }
+
+  .nowChip {
+    fill: none;
+  }
+
+  .nowLabel {
+    fill: var(--muted-foreground);
+    font-weight: 400;
+  }
+}

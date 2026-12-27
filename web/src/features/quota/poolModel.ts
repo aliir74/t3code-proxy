@@ -383,7 +383,15 @@ export function defaultPoolWindow(
   return windows[0]?.key ?? null;
 }
 
-/** Named choices without a chart line: 5-hour, and Fable, which only the account details show. */
+/** The focused chart offers each reported window, keeping the overall week ahead of model caps. */
+export function focusChartWindows(windows: readonly ProviderWindow[]): PoolWindowChoice[] {
+  const keys = windows.map((window) => window.key);
+  return keys.includes('seven_day')
+    ? ['seven_day', ...keys.filter((key) => key !== 'seven_day')]
+    : keys;
+}
+
+/** The detailed Pools view keeps short and model-specific Claude windows in the account table. */
 const UNCHARTED_CHOICES: readonly PoolWindowChoice[] = ['five_hour', 'fable'];
 
 /** Windows shorter than a day (5-hour) refill too often to plan a pool around. */
@@ -818,6 +826,24 @@ export function estimateBurnRate(
         ? 'limited'
         : 'established',
   };
+}
+
+/** Rolling hourly use at each reading. The historical rate always uses the selected
+ * period, even if the forecast needs a longer observation window. */
+export function recordedDrainRate(view: PoolView, hours: number): SeriesPoint[] {
+  const rates: SeriesPoint[] = [];
+  for (const { t } of view.recorded) {
+    let value = 0;
+    let measured = false;
+    for (const track of view.tracks) {
+      const sample = observeBurn(track, t, hours);
+      if (sample.coverageHours < 0.5) continue;
+      measured = true;
+      value += sample.tickRate * track.share;
+    }
+    if (measured) addPoint(rates, t, value);
+  }
+  return rates;
 }
 
 /** Numeric compatibility for recorded rate series, including provisional estimates. */

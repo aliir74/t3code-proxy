@@ -4,6 +4,7 @@
  */
 
 import { useTranslation } from 'react-i18next';
+import { SegmentedControl } from '@/components/ui/Tabs';
 import { Button } from '@/components/ui/Button';
 import {
   DropdownMenu,
@@ -26,6 +27,9 @@ const FUTURE_OPTIONS: { value: FutureUsage; key: string }[] = [
 ];
 
 export interface QuotaPoolToolbarProps {
+  chartsOnly?: boolean;
+  drainRate: boolean;
+  onDrainRateChange: (value: boolean) => void;
   burnWindow: BurnWindowHours;
   onBurnWindowChange: (hours: BurnWindowHours) => void;
   futureUsage: FutureUsage;
@@ -59,6 +63,7 @@ export function QuotaPoolToolbar(props: QuotaPoolToolbarProps) {
 
   return (
     <Toolbar
+      className={props.chartsOnly ? styles.chartToolbar : undefined}
       ariaLabel={t('quota_pool.toolbar_label')}
       end={
         <DropdownMenu
@@ -98,16 +103,47 @@ export function QuotaPoolToolbar(props: QuotaPoolToolbarProps) {
               {t(option.key)}
             </DropdownMenuItem>
           ))}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            selected={showAccounts}
-            onSelect={() => onShowAccountsChange(!showAccounts)}
-          >
-            {t('quota_pool.accounts_toggle')}
-          </DropdownMenuItem>
+          {!props.drainRate && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                selected={showAccounts}
+                onSelect={() => onShowAccountsChange(!showAccounts)}
+              >
+                {t('quota_pool.accounts_toggle')}
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenu>
       }
     >
+      {props.chartsOnly && (
+        <SegmentedControl
+          size="sm"
+          ariaLabel={t('quota_pool.chart_metric')}
+          items={[
+            { value: 'remaining', label: t('quota_pool.remaining') },
+            { value: 'rate', label: t('quota_pool.drain_rate') },
+          ]}
+          value={props.drainRate ? 'rate' : 'remaining'}
+          onChange={(metric) => props.onDrainRateChange(metric === 'rate')}
+        />
+      )}
+      {props.chartsOnly && (
+        <div className={styles.burnPicker}>
+          {t('quota_pool.burn_rate')}
+          <SegmentedControl
+            size="sm"
+            ariaLabel={t('quota_pool.burn_rate')}
+            items={BURN_WINDOWS.map((hours) => ({
+              value: String(hours),
+              label: t('quota_pool.burn_period', { hours }),
+            }))}
+            value={String(burnWindow)}
+            onChange={(hours) => onBurnWindowChange(Number(hours) as BurnWindowHours)}
+          />
+        </div>
+      )}
       <SpanNav
         spanStart={spanStart}
         spanEnd={spanEnd}

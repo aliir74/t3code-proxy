@@ -1,11 +1,12 @@
 /**
- * Overview, in two views over the same data:
+ * Overview, in three views over the same data:
  * - Pools: a pooled quota card (chart, stats, per-account table) for every
  *   provider whose windows renew, fed by the hub's recorded history when it
  *   has the provider and by each account's latest live read otherwise. Each
  *   account row opens its full detail (AccountDetail). A provider whose every
  *   account read back without a renewing window (API keys, failed reads) is
  *   listed in a plain accounts table below the pools.
+ * - Charts: a stack of provider forecasts with independent window selectors.
  * - Resets: the calendar of every account window (ResetsView).
  * Providers the hub records without credential files (Mistral) appear from
  * the history alone.
@@ -62,6 +63,7 @@ import {
   mergeLiveHistory,
   orderingWindowKey,
   poolChartWindows,
+  focusChartWindows,
   poolProvidersFromHistory,
   providerWindowLabels,
   providerWindows,
@@ -178,6 +180,7 @@ export function QuotaPage() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [view, setView] = useState<QuotaView>(() => readQuotaUiState()?.view ?? 'pools');
+  const chartsOnly = view === 'charts';
   const [resetsFilter, setResetsFilter] = useState<string>(
     () => readQuotaUiState()?.resetsFilter ?? RESETS_FILTER_ALL
   );
@@ -327,6 +330,7 @@ export function QuotaPage() {
   const span = pinnedSpan ?? defaultPoolSpan(now);
   const [burnWindow, setBurnWindow] = useState<BurnWindowHours>(3);
   const [futureUsage, setFutureUsage] = useState<FutureUsage>('same');
+  const [drainRate, setDrainRate] = useState(false);
   const [showAccounts, setShowAccounts] = useState(false);
   const planWeights = usePlanWeights(!disableControls);
   const {
@@ -704,15 +708,19 @@ export function QuotaPage() {
     () =>
       new Map(
         pooledProviders.map((provider) => {
-          const windows = isLivePoolProvider(provider)
-            ? []
-            : providerWindows(poolHistory, provider);
-          const chart = poolChartWindows(provider, poolHistory);
+          const windows =
+            !chartsOnly && isLivePoolProvider(provider)
+              ? []
+              : providerWindows(poolHistory, provider);
+          const chart =
+            chartsOnly && windows.length
+              ? focusChartWindows(windows)
+              : poolChartWindows(provider, poolHistory);
           const orderingKey = orderingWindowKey(poolHistory, provider, windows);
           return [provider, { windows, chart, orderingKey }];
         })
       ),
-    [poolHistory, pooledProviders]
+    [chartsOnly, poolHistory, pooledProviders]
   );
 
   const effectiveWeightsFor = planWeights.effectiveFor;
@@ -977,8 +985,8 @@ export function QuotaPage() {
       pooledProviders.length > 1
   );
   const [pageRef, rememberedFirstPool] = useRememberedSize<HTMLDivElement>(
-    `quota.first-pool.${layoutBreakpoint()}`,
-    !firstLoad && !poolLoading && view === 'pools',
+    `quota.first-pool.${view}.${layoutBreakpoint()}`,
+    !firstLoad && !poolLoading && view !== 'resets',
     { selector: ':scope > section' }
   );
   const noAccounts = !loading && !error && accountTotal === 0;
@@ -1014,6 +1022,7 @@ export function QuotaPage() {
         size="sm"
         items={[
           { value: 'pools' as QuotaView, label: t('quota_overview.view_pools') },
+          { value: 'charts' as QuotaView, label: t('quota_overview.view_charts') },
           { value: 'resets' as QuotaView, label: t('quota_overview.view_resets') },
         ]}
         value={view}
@@ -1142,9 +1151,9 @@ export function QuotaPage() {
         />
       )}
 
-      {showViews && view === 'pools' && (
+      {showViews && view !== 'resets' && (
         <>
-          {activeTab === 'all' && pooledProviders.length > 1 && (
+          {!chartsOnly && activeTab === 'all' && pooledProviders.length > 1 && (
             <div ref={summaryRef}>
               <CapacitySummary
                 providers={pooledProviders.filter((provider) =>
@@ -1168,6 +1177,9 @@ export function QuotaPage() {
             </div>
           )}
           <QuotaPoolToolbar
+            chartsOnly={chartsOnly}
+            drainRate={chartsOnly && drainRate}
+            onDrainRateChange={setDrainRate}
             burnWindow={burnWindow}
             onBurnWindowChange={setBurnWindow}
             futureUsage={futureUsage}
@@ -1239,6 +1251,8 @@ export function QuotaPage() {
             ];
             return (
               <QuotaPoolCard
+                chartsOnly={chartsOnly}
+                drainRate={chartsOnly && drainRate}
                 key={provider}
                 provider={provider}
                 history={poolHistory}
@@ -1282,7 +1296,7 @@ export function QuotaPage() {
                     : undefined
                 }
                 table={
-                  poolLoading ? (
+                  chartsOnly ? null : poolLoading ? (
                     <Skeleton
                       height={
                         44 + 41 * Math.min(rows.length, 6) + (orders && rows.length > 1 ? 44 : 0)

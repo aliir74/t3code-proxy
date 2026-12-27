@@ -99,6 +99,12 @@ describe('overview view preferences', () => {
     expect(readQuotaUiState()?.tab).toBe('qoder');
   });
 
+  test('keeps Charts when a provider tab changes', () => {
+    writeQuotaUiState({ view: 'charts' });
+    writeQuotaUiState({ tab: 'codex' });
+    expect(readQuotaUiState()?.view).toBe('charts');
+  });
+
   test('drops an unknown view', () => {
     storage.setItem(KEY, JSON.stringify({ view: 'cards' }));
     expect(readQuotaUiState()?.view).toBeUndefined();
