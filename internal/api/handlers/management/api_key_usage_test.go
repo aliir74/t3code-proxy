@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -138,5 +139,34 @@ func TestGetAPIKeyUsage_GroupsOpenAICompatibleByCompatName(t *testing.T) {
 	vastEntry := vastBucket["https://www.vastnum.com/v1|vast-key"]
 	if vastEntry.Success != 1 || vastEntry.Failed != 0 {
 		t.Fatalf("vast totals = %d/%d, want 1/0", vastEntry.Success, vastEntry.Failed)
+	}
+}
+
+func TestGetAPIKeyUsageV8RedactsAndCombinesDuplicateCredentials(t *testing.T) {
+	manager := coreauth.NewManager(nil, nil, nil)
+	for _, id := range []string{"first", "second"} {
+		_, err := manager.Register(t.Context(), &coreauth.Auth{ID: id, Provider: "codex", Attributes: map[string]string{"api_key": "usage-fixture", "base_url": "https://example.test/usage"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		manager.MarkResult(t.Context(), coreauth.Result{AuthID: id, Provider: "codex", Model: "gpt", Success: id == "first"})
+	}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Set(ConfigV8ContextKey, true)
+	h := &Handler{authManager: manager}
+	h.GetAPIKeyUsage(c)
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" || strings.Contains(rec.Body.String(), "example.test") || strings.Contains(rec.Body.String(), "usage-fixture") {
+		t.Fatal("usage response exposed the URL or credential, was cacheable, or failed")
+	}
+	var payload map[string]map[string]apiKeyUsageEntry
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	const composite = "sha256:484b1ea43c571294e03173a5793e77cd8bad843cdff4afae99b1c2ab36b87a55|740a69d981630e40cc5aff94c01709cddbbf3ea132ae060ac10d422252242301"
+	entry := payload["codex"][composite]
+	success, failed := sumRecentRequestBuckets(entry.RecentRequests)
+	if len(payload["codex"]) != 1 || entry.Success != 1 || entry.Failed != 1 || success != 1 || failed != 1 {
+		t.Fatal("expected one merged usage entry with one success and one failure")
 	}
 }

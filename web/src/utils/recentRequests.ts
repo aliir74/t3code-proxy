@@ -1,3 +1,6 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+
 export type StatusBlockState = 'success' | 'failure' | 'mixed' | 'idle';
 
 export interface StatusBlockDetail {
@@ -64,10 +67,20 @@ export function normalizeUsageTotal(value: unknown): number {
   return 0;
 }
 
+export function usageFingerprint(value: unknown): string {
+  return bytesToHex(sha256(new TextEncoder().encode(String(value ?? '').trim())));
+}
+
 export function buildRecentRequestCompositeKey(baseUrl: unknown, apiKey: unknown): string {
-  const normalizedBaseUrl = String(baseUrl ?? '').trim();
-  const normalizedApiKey = String(apiKey ?? '').trim();
-  return `${normalizedBaseUrl}|${normalizedApiKey}`;
+  return `sha256:${usageFingerprint(baseUrl)}|${usageFingerprint(apiKey)}`;
+}
+
+/** Older hubs returned literal URL and credential pairs. Discard them before caching. */
+export function normalizeUsageKey(value: string): string | null {
+  if (/^sha256:[a-f0-9]{64}\|[a-f0-9]{64}$/.test(value)) return value;
+  const separator = value.indexOf('|');
+  if (separator < 0 || !value.slice(separator + 1).trim()) return null;
+  return buildRecentRequestCompositeKey(value.slice(0, separator), value.slice(separator + 1));
 }
 
 export function normalizeRecentRequestAuthIndex(value: unknown): string | null {
