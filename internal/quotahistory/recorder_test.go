@@ -400,3 +400,61 @@ func TestRecorderUnusableCounters(t *testing.T) {
 		}
 	}
 }
+
+func TestDownsampleSimultaneousResetsAcrossPartialPolls(t *testing.T) {
+	samples := make([]Sample, 20)
+	for i := range samples {
+		samples[i] = Sample{T: int64(i), AuthIndex: "a"}
+	}
+	reset := int64(8)
+	samples[7].Windows = map[string]Window{"a": {ResetsAt: &reset}, "b": {ResetsAt: &reset}}
+	samples[8].Error = "request failed"
+	samples[9].Windows = map[string]Window{"b": {}}
+	samples[11].Windows = map[string]Window{"a": {}}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				got := downsample(samples, 5)
+				if len(got) != 5 || got[1].T != 7 || got[2].T != 9 {
+					t.Error("expected the closest reset pair within the reserved budget")
+					return
+				}
+				if both := downsample(samples, 6); len(both) != 6 || both[4].T != 11 {
+					t.Error("shared pre-reset reading should leave room for both pairs")
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestHistoryClockSkewAndPrivateDiagnostics(t *testing.T) {
+	r := newTestRecorder(t, &fakeUpstream{})
+	now := time.UnixMilli(1731600000000)
+	r.now = func() time.Time { return now }
+	if err := r.Apply(enabledSettings(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.deps.Do = func(context.Context, *coreauth.Auth, string, string, map[string]string) (int, []byte, error) {
+		return 0, nil, errors.New("transport detail fixture-private")
+	}
+	if got := r.sample(t.Context(), testAuths()[2]); got.Error != "request failed" {
+		t.Fatal("raw transport details reached the recorder")
+	}
+	for offset, message := range []string{"transport detail fixture-private", "HTTP 403 FIXTURE_PRIVATE", ""} {
+		if err := r.store.put(record{Sample: Sample{T: now.UnixMilli() + int64(offset) - 1, AuthIndex: "a", Error: message}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := now.UnixMilli() - 1
+	h, err := r.HistorySince(start, start, start+1000)
+	if err != nil || len(h.Samples) != 2 || h.Window == nil || h.Window.Samples != 2 || h.Samples[0].Error != "request failed" || h.Samples[1].Error != "HTTP 403" {
+		t.Fatal("history and digest must stop at the hub clock and omit private details")
+	}
+	empty, errEmpty := r.HistorySince(start+2, start+2, start+1000)
+	if errEmpty != nil || empty.Samples == nil || len(empty.Samples) != 0 || empty.Window == nil || empty.Window.Samples != 0 {
+		t.Fatal("future range must have an empty sample list and digest")
+	}
+}
