@@ -25,6 +25,12 @@ var (
 	diagnosticStatusPattern       = regexp.MustCompile(`(?i)\bstatus(?:\s+code)?\s*[:=]?\s*([1-5][0-9]{2})\b`)
 )
 
+// DropDiagnosticAssignments removes entire secret assignments before the
+// remaining marked diagnostic is checked for other credential formats.
+func DropDiagnosticAssignments(value string) string {
+	return sensitiveLogAssignmentPattern.ReplaceAllString(value, "[REDACTED]")
+}
+
 // SafeDiagnosticForLog returns a bounded, single-line diagnostic suitable for
 // ordinary application logs. It preserves the access-token-expired signal while
 // redacting credential values and URL userinfo.

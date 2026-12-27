@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,5 +162,36 @@ func requireErrorSubscriberPayload(t *testing.T, subscriber <-chan []byte) []byt
 	case <-time.After(time.Second):
 		t.Fatalf("timeout waiting for error subscriber payload")
 		return nil
+	}
+}
+
+func TestFailureDiagnosticsDropCredentialsAcrossFields(t *testing.T) {
+	const marker = "fixture-private-value"
+	for _, message := range []string{
+		"Authorization: Bearer " + marker, "sk-" + marker,
+		"X-API-Key: " + marker, "refresh_token%3D" + marker,
+		"upstream echoed " + marker, "Cookie: session=" + marker,
+	} {
+		auth := &Auth{ID: "fixture", Provider: "codex", StatusMessage: message, ModelStates: map[string]*ModelState{
+			"model": {StatusMessage: message, Quota: QuotaState{Reason: message}},
+		}}
+		if strings.HasPrefix(message, "upstream echoed") {
+			auth.Attributes = map[string]string{AttributeAPIKey: marker}
+		}
+		errResult := &Error{HTTPStatus: 503, Message: message, Code: message}
+		payload, ok := buildErrorEventPayload(Result{AuthID: auth.ID, Model: "model", Error: errResult}, auth)
+		if !ok || !json.Valid(payload) || !strings.Contains(string(payload), `"status_code":503`) {
+			t.Fatal("missing event status")
+		}
+		for _, got := range []string{string(payload), safeErrorDiagnosticForLog(auth, errResult),
+			safeErrorDiagnosticForLog(auth, markedDiagnosticStatusError{diagnostic: message}),
+			authCoolingSummary(auth, "model", time.Time{}, time.Time{})} {
+			if strings.Contains(got, marker) || !strings.Contains(got, "[REDACTED]") {
+				t.Fatal("unsafe failure diagnostic")
+			}
+		}
+		if auth.StatusMessage != message || errResult.Message != message {
+			t.Fatal("redaction altered classification inputs")
+		}
 	}
 }

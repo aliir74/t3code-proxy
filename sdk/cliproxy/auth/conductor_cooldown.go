@@ -3241,11 +3241,12 @@ func shouldSkipCredentialCooldown(err *Error) bool {
 // isConnectionLifecycleError reports transport/session lifecycle failures that must
 // not cool credentials: client cancellation and WebSocket/HTTP/2 close/EOF disconnects.
 func isConnectionLifecycleError(err error) bool {
-	// A disconnect in a wrapped cause cannot undo an HTTP rejection.
-	if err == nil || statusCodeFromError(err) != 0 {
+	// A local WebSocket gateway wraps a typed close in a synthetic 502.
+	// Other HTTP rejections take precedence over a disconnect in the cause.
+	status := statusCodeFromError(err)
+	if err == nil || (status != 0 && status != http.StatusBadGateway) {
 		return false
 	}
-	// Typed WebSocket close codes are an unambiguous connection lifecycle signal.
 	var closeErr *websocket.CloseError
 	if errors.As(err, &closeErr) && closeErr != nil {
 		switch closeErr.Code {
@@ -3253,7 +3254,7 @@ func isConnectionLifecycleError(err error) bool {
 			return true
 		}
 	}
-	if isConfiguredTLSHandshakeTimeoutError(err) {
+	if status != 0 || isConfiguredTLSHandshakeTimeoutError(err) {
 		return false
 	}
 	// Client abort and request-scoped timeouts are not credential faults.
