@@ -7,13 +7,16 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/rune-oai/t3code-proxy/internal/config"
 	"github.com/rune-oai/t3code-proxy/internal/pluginhost"
+	"github.com/rune-oai/t3code-proxy/internal/runtime/executor"
 	coreauth "github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
 	"github.com/rune-oai/t3code-proxy/sdk/pluginapi"
 )
@@ -118,8 +121,7 @@ func TestQuotaHistoryPluginUsesHostCapability(t *testing.T) {
 	}
 }
 
-// A usage read never starts its own OAuth refresh: an account whose token is
-// due is reported and left to the hub's refresh loop.
+// Antigravity renewal remains the responsibility of the hub's refresh loop.
 func TestQuotaHistoryRequestLeavesTokenRefreshToTheHub(t *testing.T) {
 	expired := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
 	fresh := time.Now().Add(6 * time.Hour).UTC().Format(time.RFC3339)
@@ -137,5 +139,142 @@ func TestQuotaHistoryRequestLeavesTokenRefreshToTheHub(t *testing.T) {
 	handler := &Handler{}
 	if _, _, err := handler.quotaHistoryRequest(context.Background(), due, "GET", "http://127.0.0.1:1/unreachable", map[string]string{"Authorization": "Bearer $TOKEN$"}, nil); err == nil || err.Error() != "token refresh due" {
 		t.Fatalf("err = %v, want token refresh due without any request", err)
+	}
+}
+
+func TestXAIQuotaSharesRenewalWithPanel(t *testing.T) {
+	var renewals atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/token" {
+			renewals.Add(1)
+			if req.PostFormValue("refresh_token") != "quota-test-grant" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, `{"access_token":"refreshed-token","refresh_token":"rotated","expires_in":3600}`)
+			return
+		}
+		if req.Header.Get("Authorization") != "Bearer refreshed-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer server.Close()
+	store := &memoryAuthStore{}
+	manager := coreauth.NewManager(store, nil, nil)
+	cfg := &config.Config{}
+	manager.RegisterExecutor(executor.NewXAIAutoExecutor(cfg))
+	auth, err := manager.Register(t.Context(), &coreauth.Auth{
+		ID: "xai.json", Provider: "xai", Status: coreauth.StatusActive,
+		Metadata: map[string]any{
+			"access_token": "old", "refresh_token": "quota-test-grant",
+			"token_endpoint": server.URL + "/token",
+			"expired":        time.Now().Add(-time.Hour).Format(time.RFC3339),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(cfg, "", manager)
+
+	// Billing, plan reads and the panel can all start with the same snapshot.
+	read := func() error {
+		status, _, errRead := h.quotaHistoryDo(t.Context(), auth, http.MethodGet, server.URL, map[string]string{"Authorization": "Bearer $TOKEN$"})
+		if errRead != nil || status != http.StatusOK {
+			return fmt.Errorf("quota read: status=%d err=%v", status, errRead)
+		}
+		return nil
+	}
+	results := make(chan error, 3)
+	for range 2 {
+		go func() { results <- read() }()
+	}
+	go func() {
+		token, errToken := h.resolveTokenForAuth(t.Context(), auth.Clone(), "")
+		if errToken == nil && token != "refreshed-token" {
+			errToken = fmt.Errorf("panel did not receive the renewed token")
+		}
+		results <- errToken
+	}()
+	for range 3 {
+		if errRead := <-results; errRead != nil {
+			t.Error(errRead)
+		}
+	}
+	if errRead := read(); errRead != nil {
+		t.Error(errRead)
+	}
+	if renewals.Load() != 1 {
+		t.Errorf("got %d renewals, want one", renewals.Load())
+	}
+	saved, errList := store.List(t.Context())
+	if errList != nil || len(saved) != 1 || xaiRefreshToken(saved[0]) != "rotated" {
+		t.Fatal("rotated grant was not persisted")
+	}
+}
+
+func TestXAIQuotaRespectsRefreshState(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		lifetime   time.Duration
+		signIn     bool
+		wantStatus int
+	}{
+		{"valid within lead", time.Minute, false, http.StatusOK},
+		{"scheduled retry", -time.Hour, false, 0},
+		{"sign in required", -time.Hour, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := coreauth.NewManager(nil, nil, nil)
+			exec := &refreshRecordExecutor{provider: "xai"}
+			manager.RegisterExecutor(exec)
+			auth, err := manager.Register(t.Context(), &coreauth.Auth{
+				ID: "xai.json", Provider: "xai", Status: coreauth.StatusActive, RequiresSignIn: tc.signIn,
+				Metadata: map[string]any{"access_token": "original", "refresh_token": "grant", "expired": time.Now().Add(tc.lifetime).Format(time.RFC3339)},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.signIn {
+				auth.NextRefreshAfter = time.Now().Add(time.Minute)
+				if _, errUpdate := manager.Update(t.Context(), auth); errUpdate != nil {
+					t.Fatal(errUpdate)
+				}
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Header.Get("Authorization") != "Bearer original" {
+					w.WriteHeader(http.StatusUnauthorized)
+				}
+			}))
+			defer server.Close()
+			h := NewHandler(&config.Config{}, "", manager)
+			status, _, errRead := h.quotaHistoryDo(t.Context(), auth, http.MethodGet, server.URL, map[string]string{"Authorization": "Bearer $TOKEN$"})
+			if status != tc.wantStatus || (errRead != nil) != (tc.wantStatus == 0) || exec.refreshCnt.Load() != 0 {
+				t.Fatalf("status=%d err=%v renewals=%d", status, errRead, exec.refreshCnt.Load())
+			}
+		})
+	}
+}
+
+func TestXAIQuotaSkipsReplacedCredential(t *testing.T) {
+	manager := coreauth.NewManager(nil, nil, nil)
+	exec := &refreshRecordExecutor{provider: "xai"}
+	manager.RegisterExecutor(exec)
+	original, err := manager.Register(t.Context(), &coreauth.Auth{
+		ID: "xai.json", Provider: "xai", Status: coreauth.StatusActive,
+		Metadata: map[string]any{"access_token": "expired", "refresh_token": "grant", "expired": time.Now().Add(-time.Hour).Format(time.RFC3339)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := original.Clone()
+	replacement.Metadata["access_token"] = "replacement"
+	replacement.Metadata["expired"] = time.Now().Add(time.Hour).Format(time.RFC3339)
+	if _, errRegister := manager.Register(t.Context(), replacement); errRegister != nil {
+		t.Fatal(errRegister)
+	}
+	h := NewHandler(&config.Config{}, "", manager)
+	token, errToken := h.resolveTokenForAuth(t.Context(), original, "")
+	if token != "" || errToken == nil || exec.refreshCnt.Load() != 0 {
+		t.Fatal("a stale quota read must not renew or use a replacement credential")
 	}
 }

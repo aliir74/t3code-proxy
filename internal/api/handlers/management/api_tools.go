@@ -295,7 +295,7 @@ func (h *Handler) resolveTokenForAuth(ctx context.Context, auth *coreauth.Auth, 
 	}
 
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "xai") {
-		token, errToken := h.resolveXAIToken(ctx, auth, requestProxyURL)
+		token, errToken := h.resolveXAIToken(ctx, auth, requestProxyURL, false)
 		return token, errToken
 	}
 
@@ -310,7 +310,7 @@ func (h *Handler) resolveTokenForAuth(ctx context.Context, auth *coreauth.Auth, 
 	return tokenValueForAuth(auth), nil
 }
 
-func (h *Handler) resolveXAIToken(ctx context.Context, auth *coreauth.Auth, requestProxyURL string) (string, error) {
+func (h *Handler) resolveXAIToken(ctx context.Context, auth *coreauth.Auth, requestProxyURL string, managedOnly bool) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -326,6 +326,28 @@ func (h *Handler) resolveXAIToken(ctx context.Context, auth *coreauth.Auth, requ
 	refreshToken := xaiRefreshToken(auth)
 	if refreshToken == "" {
 		return current, nil
+	}
+
+	// The panel and recorder can read the same expiring credential concurrently.
+	// Share the manager's refresh lock and persisted result with the hub.
+	if h != nil && requestProxyURL == "" && stringValue(auth.Metadata, "refresh_token") != "" {
+		h.mu.Lock()
+		manager := h.authManager
+		h.mu.Unlock()
+		if _, ok := manager.Executor("xai"); ok {
+			renewed, errRenew := manager.RefreshExpiredAuth(ctx, auth)
+			if errRenew != nil {
+				return "", errRenew
+			}
+			if !renewed.HasValidAccessToken(time.Now()) {
+				return "", errors.New("xai access token expired")
+			}
+			return xaiTokenValue(renewed), nil
+		}
+	}
+	// Only explicit API calls may refresh standalone or storage-only credentials.
+	if managedOnly {
+		return "", errors.New("xai renewal unavailable")
 	}
 
 	proxyURL := strings.TrimSpace(requestProxyURL)

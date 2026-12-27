@@ -94,8 +94,10 @@ must not be inside the auth directory; the recorder refuses such a path.
 Enabling quota history means the hub polls each selected provider's usage endpoint on the
 configured interval. Disabled accounts are included in the account list and skipped during polling.
 One account's reading is given at most 45 seconds; an account that does not answer in time is
-recorded as an error for that round and the next account is read. An xAI or Antigravity account
-due for renewal reports `token refresh due` until the hub renews it.
+recorded as an error for that round and the next account is read. Antigravity reports
+`token refresh due` until the hub renews the account. For xAI, the recorder can use a
+still-valid access token during the renewal window. If it has expired, the recorder and
+panel share the hub's credential manager to renew it and respect scheduled retries.
 
 When Claude reports an expired access token on a usage or profile read, the hub can renew it
 through the same credential manager that handles model requests and retry the read once.

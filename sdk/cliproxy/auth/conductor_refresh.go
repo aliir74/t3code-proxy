@@ -1384,6 +1384,20 @@ func (m *Manager) markRejectedAccessToken(id, failedAccessToken string) {
 }
 
 func (m *Manager) refreshAuthForRequestAtEpoch(ctx context.Context, id, failedAccessToken string, registrationEpoch uint64) (*Auth, error) {
+	return m.refreshAuthWithSnapshot(ctx, id, failedAccessToken, registrationEpoch, nil)
+}
+
+// RefreshExpiredAuth rechecks a managed OAuth credential under the same lock as
+// scheduled and request-driven renewals. A proactive renewal deadline alone
+// does not make an access token unusable for a quota read.
+func (m *Manager) RefreshExpiredAuth(ctx context.Context, observed *Auth) (*Auth, error) {
+	if observed == nil || observed.RegistrationEpoch == 0 {
+		return nil, errors.New("unregistered credential")
+	}
+	return m.refreshAuthWithSnapshot(ctx, observed.ID, "", observed.RegistrationEpoch, observed)
+}
+
+func (m *Manager) refreshAuthWithSnapshot(ctx context.Context, id, failedAccessToken string, registrationEpoch uint64, observed *Auth) (*Auth, error) {
 	if m == nil {
 		return nil, errors.New("auth manager is nil")
 	}
@@ -1442,6 +1456,21 @@ func (m *Manager) refreshAuthForRequestAtEpoch(ctx context.Context, id, failedAc
 	}
 	if registrationEpoch != 0 && auth.RegistrationEpoch != registrationEpoch {
 		return nil, errors.New("auth registration changed before refresh")
+	}
+	if observed != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if auth.Disabled || auth.Status == StatusDisabled || auth.Provider != observed.Provider || auth.ProxyURL != observed.ProxyURL || auth.AuthKind() != AuthKindOAuth {
+			return nil, errors.New("credential unavailable for renewal")
+		}
+		now := time.Now()
+		if auth.HasValidAccessToken(now) {
+			return auth, nil
+		}
+		if auth.RequiresSignIn || auth.NextRefreshAfter.After(now) || !authHasRefreshCredential(auth) {
+			return nil, errors.New("credential renewal unavailable")
+		}
 	}
 	if hasDisabledInvalidGrantFailure(auth) && !forceRefresh {
 		return nil, errors.New("auth is disabled with invalid grant")

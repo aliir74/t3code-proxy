@@ -257,7 +257,17 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 		}
 	}
 
-	isQuotaExceeded := false
+	// Explicit credential-wide retries also block models without their own state.
+	var credRetryUntil time.Time
+	if force := effectiveAuthForceUntil(auth); force.After(now) && auth.NextRetryAfter.After(now) {
+		credRetryUntil = force
+	}
+	if auth.credentialRetryAfter.After(now) && auth.credentialRetryAfter.After(credRetryUntil) {
+		credRetryUntil = auth.credentialRetryAfter
+	}
+	isSuspended = isSuspended || !credRetryUntil.IsZero()
+
+	isQuotaExceeded := credQuotaSuspended
 	stateSuspended := false
 	var stateUntil time.Time
 	if state != nil {
@@ -307,11 +317,22 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 		case stateSuspended:
 			suspendReason = cooldownReason(state.StatusMessage, state.Quota, state.LastError)
 			suspendUntil = stateUntil
-			if credQuotaSuspended && (strings.EqualFold(suspendReason, "quota") || strings.EqualFold(suspendReason, "credential_quota")) && credQuotaUntil.After(suspendUntil) {
-				suspendUntil = credQuotaUntil
+			if !stateUntil.IsZero() {
+				if credRetryUntil.After(suspendUntil) {
+					suspendUntil = credRetryUntil
+				}
+				if credQuotaSuspended && (credQuotaUntil.IsZero() || credQuotaUntil.After(suspendUntil)) {
+					suspendUntil = credQuotaUntil
+					if !strings.EqualFold(suspendReason, "quota") && !strings.EqualFold(suspendReason, "credential_quota") {
+						suspendReason = "credential_quota"
+					}
+				}
 			}
 		default:
 			suspendUntil = authFallbackUntil
+			if credRetryUntil.After(suspendUntil) {
+				suspendUntil = credRetryUntil
+			}
 			if credQuotaUntil.After(suspendUntil) {
 				suspendUntil = credQuotaUntil
 			}

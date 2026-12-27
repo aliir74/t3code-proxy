@@ -115,6 +115,9 @@ func MergeRefreshedAuth(base, current, updated *Auth) *Auth {
 		finalDisabled = updatedDisabled
 	}
 
+	now := time.Now()
+	activeForceUntil := effectiveAuthForceUntil(current)
+	hasActiveCredentialQuota := current.Quota.Exceeded && current.Quota.Reason == "credential_quota" && current.Quota.NextRecoverAt.After(now) && !devinQuotaObservationRestored(merged, current, now)
 	if finalDisabled {
 		merged.Disabled = true
 		merged.Status = StatusDisabled
@@ -126,23 +129,14 @@ func MergeRefreshedAuth(base, current, updated *Auth) *Auth {
 		}
 		merged.Metadata["disabled"] = false
 
-		if hasNewConcurrentError {
-			// A new error occurred concurrently (e.g. 503, 429, timeout). Preserve it.
-			merged.LastError = current.LastError
+		hasActiveCooldown := (current.Unavailable && current.NextRetryAfter.After(now)) ||
+			current.credentialRetryAfter.After(now) || activeForceUntil.After(now)
+		if hasNewConcurrentError || hasActiveCredentialQuota || hasActiveCooldown {
+			// mergeAuthContent already cloned current.LastError.
 			merged.Status = current.Status
 			merged.Unavailable = current.Unavailable
 			merged.StatusMessage = current.StatusMessage
-		} else if current.Quota.Exceeded && current.Quota.Reason == "credential_quota" && current.Quota.NextRecoverAt.After(time.Now()) && !devinQuotaObservationRestored(merged, current, time.Now()) {
-			// Preserve active credential quota
-			merged.Unavailable = current.Unavailable
-			merged.Status = current.Status
-			merged.StatusMessage = current.StatusMessage
-		} else if current.Unavailable && current.NextRetryAfter.After(time.Now()) {
-			// Preserve active cooldown
-			merged.Unavailable = current.Unavailable
-			merged.Status = current.Status
-			merged.StatusMessage = current.StatusMessage
-		} else if (updated.Status == StatusActive || updated.Status == "") && (!merged.RequiresSignIn || merged.HasValidAccessToken(time.Now())) && (merged.RejectedAccessToken == "" || authAccessToken(merged) != merged.RejectedAccessToken) {
+		} else if (updated.Status == StatusActive || updated.Status == "") && (!merged.RequiresSignIn || merged.HasValidAccessToken(now)) && (merged.RejectedAccessToken == "" || authAccessToken(merged) != merged.RejectedAccessToken) {
 			// Successful refresh clears previous auth error and restores active
 			merged.Status = StatusActive
 			merged.Unavailable = false
@@ -158,6 +152,12 @@ func MergeRefreshedAuth(base, current, updated *Auth) *Auth {
 	// The merge happens after the status branches above (they only copy
 	// scalar fields), so ordering relative to them is safe.
 	merged.Quota = mergeQuotaObservation(merged.Quota, updated.Quota)
+
+	// Adding the first model would hide a force deadline inferred from NextRetryAfter.
+	if !finalDisabled && !hasActiveCredentialQuota && !merged.forceCooldownSeeded && activeForceUntil.After(now) {
+		merged.forceCooldownSeeded = true
+		merged.forceCooldownUntil = activeForceUntil
+	}
 
 	// 3. ModelStates: three-way merge to preserve concurrent cooldown/quota
 	// Independent layers follow the same current-wins rule: executor refresh
@@ -189,7 +189,7 @@ func MergeRefreshedAuth(base, current, updated *Auth) *Auth {
 			changedByUser := !reflect.DeepEqual(baseState, currentState)
 
 			if changedByExecutor && !changedByUser {
-				merged.ModelStates[model] = updState
+				merged.ModelStates[model] = updState.Clone()
 			}
 		}
 		if baseModels != nil {
