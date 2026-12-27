@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Capacity by provider** on the Overview compares what each provider has left, weighted by plan.
+  Cmd+K or Ctrl+K finds a page, and the account status filters show how many accounts they match.
+- Claude routes accept gzip and zstd request bodies, and the OpenAI routes accept gzip besides zstd.
+  With header passthrough on, a Claude 429 carries the `anthropic-ratelimit-*` headers.
 - Requests to an OpenAI-compatible upstream on opencode.ai name their conversation in
   `x-opencode-session`, which OpenCode Go requires. See [providers](docs/providers.md#opencode-go).
 - `websockets_http_clients: true` in a ChatGPT login file uploads only what is new in each turn for
@@ -192,6 +196,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Codex switches accounts when a shared ChatGPT subscription reaches its limit
+  (`subscription_sharing_usage_limit_exceeded`), which looked like an invalid request.
+- An account's limit is remembered when the client cancels while it arrives. A canceled stream closes
+  even when the provider has stalled.
+- Gemini and Vertex: an error inside a stream gets its real status, a 429 rests the account as long as
+  Google asks, and a broken stream no longer passes on a cut-off event.
+- Kimi: a stream that is cut off or carries an error is reported as an error, not as a finished reply.
+  Events over 1 MB pass.
+- Codex models through other APIs: tool results that follow another user message are kept, audio input
+  has the right shape, and Gemini clients get cached and reasoning token counts.
+- The panel, the quota recorder and requests share one renewal of a Grok login. A refresh no longer
+  drops an account's active cooldown.
+- Plugins: streams that send several events at once are timed, and a canceled callback stops the model
+  stream it was opening. A model an account lists twice is registered once.
+- Logs: reading on no longer skips lines, and the Logs page keeps its place. Event streams sent without
+  an explicit status reach the request log.
 - A provider that breaks off a reply without a status, such as a reset HTTP/2 stream, no longer takes
   the account out for a minute. The hub asks again after 2 seconds, as after a 5xx.
 - Codex with `model_catalog_url` on the hub, and no `model_catalog_json`, no longer downloads the model list again in every model
