@@ -1366,7 +1366,8 @@ export function buildPoolView(history: QuotaHistory, options: PoolViewOptions): 
   const firstSampleAt = Math.min(...tracks.map((track) => track.points[0].t));
   const recordedFrom = Math.max(spanStart, firstSampleAt);
   const recordedTo = Math.min(now, spanEnd);
-  const times = new Set(sampleGrid(recordedFrom, recordedTo, history.intervalSeconds * 1000));
+  const step = Math.max(MINUTE_MS, history.intervalSeconds * 1000);
+  const times = new Set(sampleGrid(recordedFrom, recordedTo, step));
   // Manual refreshes can bracket several resets within a single grid step.
   // Preserve each boundary and the last reading before it, even off-grid.
   for (const { points } of tracks) {
@@ -1376,9 +1377,9 @@ export function buildPoolView(history: QuotaHistory, options: PoolViewOptions): 
       const reset = next ? resetBetween(point, next) : point.resetsAt;
       if (reset === null || reset <= point.t || reset < recordedFrom || reset > recordedTo)
         continue;
-      if (point.t >= recordedFrom) times.add(point.t);
+      // The grid already carries this reading if a tick precedes the reset.
+      if (point.t >= recordedFrom && Math.ceil(point.t / step) * step >= reset) times.add(point.t);
       times.add(reset);
-      if (next && next.t <= recordedTo) times.add(next.t);
     }
   }
   const grid = [...times].sort((a, b) => a - b);
