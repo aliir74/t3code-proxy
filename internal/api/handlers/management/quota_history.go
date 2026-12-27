@@ -142,11 +142,18 @@ func (h *Handler) quotaHistoryRequest(ctx context.Context, auth *coreauth.Auth, 
 		// Credential acquisition has its own deadline. The usage request remains
 		// cancellable by recorder shutdown without a network timeout.
 		acquireCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		token, errToken = h.resolveTokenForAuth(acquireCtx, auth, "")
+		if strings.EqualFold(strings.TrimSpace(auth.Provider), "xai") {
+			token, errToken = h.resolveXAIToken(acquireCtx, auth, "", true)
+		} else {
+			token, errToken = h.resolveTokenForAuth(acquireCtx, auth, "")
+		}
 		cancel()
 	}
 	if needsToken && token == "" {
 		if errToken != nil {
+			if auth.RenewalStateAt(time.Now()) == coreauth.RenewalStateExpiredSignInRequired {
+				return 0, nil, errors.New("sign in required")
+			}
 			return 0, nil, errors.New("auth token refresh failed")
 		}
 		return 0, nil, errors.New("auth token not found")
@@ -195,8 +202,6 @@ func (h *Handler) quotaHistoryRequest(ctx context.Context, auth *coreauth.Auth, 
 
 func quotaHistoryTokenRefreshDue(auth *coreauth.Auth) bool {
 	switch strings.ToLower(strings.TrimSpace(auth.Provider)) {
-	case "xai":
-		return xaiRefreshToken(auth) != "" && (xaiTokenValue(auth) == "" || xaiOAuthTokenNeedsRefresh(auth))
 	case "antigravity":
 		return len(auth.Metadata) > 0 && (strings.TrimSpace(tokenValueFromMetadata(auth.Metadata)) == "" || antigravityTokenNeedsRefresh(auth.Metadata))
 	}
