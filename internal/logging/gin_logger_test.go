@@ -277,3 +277,39 @@ func TestGinLogrusLoggerHealthProbeStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoveryKeepsRequestAndPanicDetailsPrivate(t *testing.T) {
+	var captured strings.Builder
+	oldGin, oldLog := gin.DefaultErrorWriter, log.StandardLogger().Out
+	gin.DefaultErrorWriter = &captured
+	log.SetOutput(&captured)
+	t.Cleanup(func() {
+		gin.DefaultErrorWriter = oldGin
+		log.SetOutput(oldLog)
+	})
+	engine := gin.New()
+	engine.Use(GinLogrusRecovery())
+	engine.GET("/resource/:name", func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream")
+		if c.Query("started") == "yes" {
+			_, _ = c.Writer.WriteString("data: partial\n\n")
+		}
+		panic(errors.New("fixture-private-panic"))
+	})
+	for _, started := range []string{"no", "yes"} {
+		req := httptest.NewRequest(http.MethodGet, "/resource/fixture-private-name?key=fixture-private-query&started="+started, nil)
+		req.Header.Set("X-Management-Key", "fixture-private-header")
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if started == "yes" {
+			if rec.Code != 200 || rec.Body.String() != "data: partial\n\n" {
+				t.Fatal("recovery changed the committed stream")
+			}
+		} else if rec.Code != 500 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") || rec.Body.String() != `{"error":"internal server error"}` {
+			t.Fatal("expected a generic JSON 500")
+		}
+	}
+	if strings.Contains(captured.String(), "fixture-private") || !strings.Contains(captured.String(), "/resource/:name") {
+		t.Fatal("expected only the route template and sanitized diagnostics")
+	}
+}

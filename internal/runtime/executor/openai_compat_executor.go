@@ -37,6 +37,7 @@ const (
 	openAICompatDefaultImageEndpoint        = openAICompatImagesGenerationsPath
 	openAICompatMultipartMemory       int64 = 32 << 20
 	openAICompatDefaultUserAgent            = "cli-proxy-openai-compat"
+	openAICompatMaxErrorBytes               = 1 << 20
 )
 
 func ensureOpenAICompatUserAgent(r *http.Request, clientHeaders ...http.Header) {
@@ -242,21 +243,24 @@ func (e *OpenAICompatExecutor) executeWithCredentials(ctx context.Context, auth 
 	}()
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		b, errRead := io.ReadAll(httpResp.Body)
-		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
-		if errRead != nil {
-			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
-		}
-		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), b))
-		err = newOpenAICompatStatusError(httpResp.StatusCode, httpResp.Header, b)
-		return resp, err
+		return resp, readOpenAICompatStatusError(ctx, httpResp)
 	}
 	body, err := io.ReadAll(httpResp.Body)
-	helps.AppendAPIResponseChunk(ctx, e.cfg, body)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
-		return resp, err
+		if ctx.Err() != nil {
+			return resp, ctx.Err()
+		}
+		return resp, statusErr{code: http.StatusBadGateway, msg: "failed to read upstream response", cause: err}
 	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return resp, statusErr{code: http.StatusBadGateway, msg: "invalid upstream JSON response"}
+	}
+	if upstreamErr, failed := openAICompatPayloadError(trimmed, "", httpResp.Header); failed {
+		return resp, upstreamErr
+	}
+	helps.AppendAPIResponseChunk(ctx, e.cfg, body)
 	reporter.ObserveResponseModel(body)
 	// Ensure we at least record the request even if upstream doesn't return usage
 	// Translate response back to source format when needed
@@ -350,17 +354,14 @@ func (e *OpenAICompatExecutor) executeImages(ctx context.Context, auth *cliproxy
 	}()
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 
+	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+		return resp, readOpenAICompatStatusError(ctx, httpResp)
+	}
 	body, errRead := io.ReadAll(httpResp.Body)
 	helps.AppendAPIResponseChunk(ctx, e.cfg, body)
 	if errRead != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, errRead)
 		err = errRead
-		return resp, err
-	}
-
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), body))
-		err = newOpenAICompatStatusError(httpResp.StatusCode, httpResp.Header, body)
 		return resp, err
 	}
 
@@ -495,17 +496,12 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 	}
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		b, errRead := io.ReadAll(httpResp.Body)
-		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
-		if errRead != nil {
-			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
-		}
-		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), b))
-		if errClose := httpResp.Body.Close(); errClose != nil {
-			log.Errorf("openai compat executor: close response body error: %v", errClose)
-		}
-		err = newOpenAICompatStatusError(httpResp.StatusCode, httpResp.Header, b)
-		return nil, err
+		defer func() {
+			if errClose := httpResp.Body.Close(); errClose != nil {
+				log.Error("openai compat executor: failed to close error response")
+			}
+		}()
+		return nil, readOpenAICompatStatusError(ctx, httpResp)
 	}
 	out := make(chan cliproxyexecutor.StreamChunk)
 	go func() {
@@ -516,7 +512,7 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 			}
 		}()
 		scanner := bufio.NewScanner(httpResp.Body)
-		scanner.Buffer(nil, 52_428_800) // 50MB
+		scanner.Buffer(nil, streamScannerBuffer)
 		claudeInputTokens := helps.NewClaudeInputTokenState(from, to, responseFormat, originalPayload)
 		var param any
 		helps.InitializeApplyPatchStream(ctx, to, responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), translated, &param)
@@ -527,7 +523,9 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 		var streamFailed bool
 		var streamAborted bool
 		var upstreamEvent string
-		var frameData [][]byte
+		var frameData []byte
+		var frameLines int
+		var sawData bool
 		defer func() {
 			if errCtx := ctx.Err(); (streamAborted || errCtx != nil) && !seenDone && !terminalDelivered && !streamFailed {
 				if errCtx == nil {
@@ -560,9 +558,10 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 		processFrame := func() bool {
 			eventName := upstreamEvent
 			upstreamEvent = ""
-			dataLines := frameData
-			frameData = nil
-			if len(dataLines) == 0 {
+			dataPayload := bytes.TrimSpace(frameData)
+			lines := frameLines
+			frameData, frameLines = nil, 0
+			if lines == 0 {
 				if openAICompatErrorEvent(eventName) {
 					publishStreamError(statusErr{code: http.StatusBadGateway, msg: "upstream error event ended without data"}, false)
 					return true
@@ -570,29 +569,21 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 				return false
 			}
 
-			if len(dataLines) > 1 {
-				for _, dataLine := range dataLines {
-					if bytes.Equal(bytes.TrimSpace(dataLine), []byte("[DONE]")) {
-						publishStreamError(statusErr{code: http.StatusBadGateway, msg: "upstream stream ended with incomplete data before [DONE]"}, false)
-						return true
-					}
-				}
-			}
-			dataPayload := bytes.TrimSpace(bytes.Join(dataLines, []byte("\n")))
 			isDone := bytes.Equal(dataPayload, []byte("[DONE]"))
 			if isDone && openAICompatErrorEvent(eventName) {
 				publishStreamError(statusErr{code: http.StatusBadGateway, msg: "upstream error event ended before [DONE]"}, false)
 				return true
 			}
-			if !isDone && !json.Valid(dataPayload) {
-				publishStreamError(statusErr{code: http.StatusBadGateway, msg: "upstream stream ended with incomplete SSE data frame"}, false)
+			if !isDone && (len(dataPayload) == 0 || dataPayload[0] != '{' || !json.Valid(dataPayload)) {
+				publishStreamError(statusErr{code: http.StatusBadGateway, msg: "upstream stream ended with incomplete SSE data frame", streamTruncated: true}, false)
 				return true
 			}
 			if !isDone {
-				if streamErr, isError := openAICompatStreamDataError(dataPayload, eventName); isError {
+				if streamErr, isError := openAICompatPayloadError(dataPayload, eventName, httpResp.Header); isError {
 					publishStreamError(streamErr, true)
 					return true
 				}
+				sawData = true
 				if !sawFinishReason && openAICompatChunkHasFinishReason(dataPayload) {
 					sawFinishReason = true
 				}
@@ -603,7 +594,7 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 			}
 
 			// Observe complete upstream frames before translation or downstream backpressure.
-			if !isDone && len(dataLines) > 1 {
+			if !isDone && lines > 1 {
 				streamUsage.ObserveOpenAIStream(dataPayload)
 			}
 			helps.ObserveChatTokenEvent(reporter, dataPayload)
@@ -646,7 +637,21 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 				continue
 			}
 			if bytes.HasPrefix(trimmedLine, []byte("data:")) {
-				frameData = append(frameData, bytes.Clone(bytes.TrimSpace(trimmedLine[len("data:"):])))
+				part := bytes.TrimSpace(trimmedLine[len("data:"):])
+				if frameLines > 0 && (bytes.Equal(part, []byte("[DONE]")) || bytes.Equal(frameData, []byte("[DONE]"))) {
+					publishStreamError(statusErr{code: http.StatusBadGateway, msg: "upstream stream ended with incomplete data before [DONE]", streamTruncated: true}, false)
+					break
+				}
+				// Scanner limits a line, but an SSE event can contain many data lines.
+				if len(frameData)+len(part)+1 > streamScannerBuffer {
+					publishStreamError(statusErr{code: http.StatusBadGateway, msg: "upstream SSE event too large", streamTruncated: true}, false)
+					break
+				}
+				if frameLines > 0 {
+					frameData = append(frameData, '\n')
+				}
+				frameData = append(frameData, part...)
+				frameLines++
 				continue
 			}
 			if bytes.HasPrefix(trimmedLine, []byte("event:")) {
@@ -657,12 +662,16 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 				continue
 			}
 			if bytes.HasPrefix(trimmedLine, []byte("{")) || bytes.HasPrefix(trimmedLine, []byte("[")) {
-				publishStreamError(statusErr{code: http.StatusBadGateway, msg: string(trimmedLine)}, true)
+				if upstreamErr, failed := openAICompatPayloadError(trimmedLine, upstreamEvent, httpResp.Header); failed {
+					publishStreamError(upstreamErr, true)
+				} else {
+					publishStreamError(statusErr{code: http.StatusBadGateway, msg: "invalid upstream SSE response", streamTruncated: true}, false)
+				}
 				break
 			}
 		}
 		errScan := scanner.Err()
-		if errScan == nil && !seenDone && !streamFailed && !streamAborted && len(frameData) > 0 {
+		if errScan == nil && !seenDone && !streamFailed && !streamAborted && (frameLines > 0 || openAICompatErrorEvent(upstreamEvent)) {
 			_ = processFrame()
 		}
 		if !streamFailed && !streamAborted && helps.EndApplyPatchStream(ctx, param, reporter, out, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage}) {
@@ -691,21 +700,17 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 			if terminalDelivered && openAICompatIsContextCancelErr(ctx, errScan) {
 				return
 			}
-			helps.RecordAPIResponseError(ctx, e.cfg, errScan)
-			if !streamUsage.PublishFailure(ctx, reporter, errScan) {
-				reporter.PublishFailure(ctx, errScan)
+			if ctx.Err() != nil {
+				return
 			}
-			select {
-			case out <- cliproxyexecutor.StreamChunk{Err: errScan}:
-			case <-ctx.Done():
-			}
+			publishStreamError(statusErr{code: http.StatusBadGateway, msg: "failed to read upstream SSE stream", cause: errScan, streamTruncated: true}, false)
 		} else if !seenDone && !terminalDelivered {
 			if ctx.Err() != nil {
 				return
 			}
 			// Without a translator-confirmed terminal state, a clean Responses or Claude EOF
 			// without [DONE] remains a failed stream instead of completing it.
-			if responseFormat == sdktranslator.FormatOpenAIResponse || (responseFormat == sdktranslator.FormatClaude && !sawFinishReason) {
+			if !sawData || responseFormat == sdktranslator.FormatOpenAIResponse || (responseFormat == sdktranslator.FormatClaude && !sawFinishReason) {
 				streamErr := statusErr{code: http.StatusBadGateway, msg: "upstream stream closed before [DONE]", streamTruncated: true}
 				helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
 				if !helps.RecordApplyPatchStreamFailureWithUsage(ctx, param, reporter, &streamUsage, streamErr) {
@@ -810,17 +815,12 @@ func (e *OpenAICompatExecutor) executeImagesStream(ctx context.Context, auth *cl
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		body, errRead := io.ReadAll(httpResp.Body)
-		if errClose := httpResp.Body.Close(); errClose != nil {
-			log.Errorf("openai compat executor: close response body error: %v", errClose)
-		}
-		helps.AppendAPIResponseChunk(ctx, e.cfg, body)
-		if errRead != nil {
-			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
-			return nil, errRead
-		}
-		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), body))
-		return nil, statusErr{code: httpResp.StatusCode, msg: string(body)}
+		defer func() {
+			if errClose := httpResp.Body.Close(); errClose != nil {
+				log.Error("openai compat executor: failed to close error response")
+			}
+		}()
+		return nil, readOpenAICompatStatusError(ctx, httpResp)
 	}
 
 	out := make(chan cliproxyexecutor.StreamChunk)
@@ -1386,6 +1386,10 @@ func openAICompatChunkHasFinishReason(payload []byte) bool {
 }
 
 func openAICompatStreamDataError(payload []byte, eventName string) (statusErr, bool) {
+	return openAICompatPayloadError(payload, eventName, nil)
+}
+
+func openAICompatPayloadError(payload []byte, eventName string, headers http.Header) (statusErr, bool) {
 	if len(payload) == 0 || !json.Valid(payload) {
 		return statusErr{}, false
 	}
@@ -1414,7 +1418,7 @@ func openAICompatStreamDataError(payload []byte, eventName string) (statusErr, b
 	if status < http.StatusBadRequest || status > 599 {
 		status = http.StatusBadGateway
 	}
-	return statusErr{code: status, msg: string(payload)}, true
+	return newOpenAICompatStatusError(status, headers, payload), true
 }
 
 type statusErr struct {
@@ -1483,6 +1487,17 @@ func (e statusErr) ErrorCode() string {
 }
 
 const openAICompatTPMFallbackRetryAfter = time.Minute
+
+// A partial or oversized refusal still carries a usable status and Retry-After.
+// Do not pass a fragment to the error classifier or expose it as a message.
+func readOpenAICompatStatusError(ctx context.Context, resp *http.Response) statusErr {
+	body, errRead := io.ReadAll(io.LimitReader(resp.Body, openAICompatMaxErrorBytes+1))
+	if errRead != nil || len(body) > openAICompatMaxErrorBytes {
+		body = nil
+	}
+	helps.LogWithRequestID(ctx).Debugf("openai compat executor: upstream status %d", resp.StatusCode)
+	return newOpenAICompatStatusError(resp.StatusCode, resp.Header, body)
+}
 
 func newOpenAICompatStatusError(status int, headers http.Header, body []byte) statusErr {
 	return statusErr{

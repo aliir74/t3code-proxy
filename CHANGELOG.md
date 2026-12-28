@@ -9,6 +9,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- OpenAI-compatible requests honor rate limits reported inside successful HTTP
+  responses. Truncated streams no longer restart when an interceptor hides the
+  first chunk.
+- Management commands reject trailing data and ambiguous authentication headers.
+  API calls now limit request and response sizes. Panic reports omit request
+  headers and panic values.
+
 - Overview shows early quota refills and revised reset times, including the allowance left
   before a refill. Hourly drain and forecasts account for usage after resets and exclude
   long gaps in polling. Codex reset labels and countdowns use the same timestamp.

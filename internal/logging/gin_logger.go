@@ -127,26 +127,29 @@ func isAIAPIPath(path string) bool {
 	return false
 }
 
-// GinLogrusRecovery returns a Gin middleware handler that recovers from panics and logs
-// them using logrus. When a panic occurs, it captures the panic value, stack trace,
-// and request path, then returns a 500 Internal Server Error response to the client.
-//
-// Returns:
-//   - gin.HandlerFunc: A middleware handler for panic recovery
+// GinLogrusRecovery logs the route and stack without dumping request headers,
+// query parameters or the panic value, any of which may contain credentials.
 func GinLogrusRecovery() gin.HandlerFunc {
-	return gin.CustomRecovery(func(c *gin.Context, recovered interface{}) {
+	return gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, recovered interface{}) {
 		if err, ok := recovered.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 			// Let net/http handle ErrAbortHandler so the connection is aborted without noisy stack logs.
 			panic(http.ErrAbortHandler)
 		}
 
 		log.WithFields(log.Fields{
-			"panic": recovered,
-			"stack": string(debug.Stack()),
-			"path":  util.MaskSensitivePath(c.Request.URL.Path),
+			"panic_type": fmt.Sprintf("%T", recovered),
+			"stack":      string(debug.Stack()),
+			"route":      c.FullPath(),
 		}).Error("recovered from panic")
 
-		c.AbortWithStatus(http.StatusInternalServerError)
+		if c.Writer.Written() {
+			// Do not append a JSON error to a partially delivered stream.
+			c.Abort()
+			return
+		}
+		c.Writer.Header().Del("Content-Length")
+		c.Writer.Header().Del("Content-Type")
+		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
 	})
 }
 

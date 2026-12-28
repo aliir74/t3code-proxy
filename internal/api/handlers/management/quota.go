@@ -1,7 +1,6 @@
 package management
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -26,7 +25,8 @@ func (h *Handler) PutSwitchPreviewModel(c *gin.Context) {
 
 // ResetQuota clears quota/cooldown routing state for one auth index.
 func (h *Handler) ResetQuota(c *gin.Context) {
-	if h.authManager == nil {
+	manager := h.authManagerSnapshot()
+	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -34,7 +34,7 @@ func (h *Handler) ResetQuota(c *gin.Context) {
 	var req struct {
 		AuthIndex string `json:"auth_index"`
 	}
-	if errBindJSON := c.ShouldBindJSON(&req); errBindJSON != nil {
+	if errBindJSON := decodeManagementCommand(c.Request, &req); errBindJSON != nil {
 		c.JSON(clienterror.HTTPStatusFromErrorOr(errBindJSON, http.StatusBadRequest), gin.H{"error": "invalid request body"})
 		return
 	}
@@ -45,15 +45,15 @@ func (h *Handler) ResetQuota(c *gin.Context) {
 		return
 	}
 
-	auth := h.authByIndex(authIndex)
+	auth := authByIndex(manager, authIndex)
 	if auth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth not found"})
 		return
 	}
 
-	updated, models, errReset := h.authManager.ResetQuota(c.Request.Context(), auth.ID)
+	updated, models, errReset := manager.ResetQuota(c.Request.Context(), auth.ID)
 	if errReset != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to reset quota: %v", errReset)})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to reset quota"})
 		return
 	}
 	if updated == nil {

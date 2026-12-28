@@ -314,3 +314,36 @@ func (e *pluginRefreshHostExecutor) CountTokens(ctx context.Context, auth *corea
 func (e *pluginRefreshHostExecutor) HttpRequest(ctx context.Context, auth *coreauth.Auth, req *http.Request) (*http.Response, error) {
 	return nil, nil
 }
+
+type privateRefreshErrorExecutor struct{ refreshRecordExecutor }
+
+func (*privateRefreshErrorExecutor) Refresh(context.Context, *coreauth.Auth) (*coreauth.Auth, error) {
+	return nil, fmt.Errorf("refresh refused: Bearer fixture-private at https://example.invalid/?state=fixture-private")
+}
+
+func TestRefreshAuthFilesSanitizesProviderErrors(t *testing.T) {
+	for _, tc := range []struct {
+		query  string
+		status int
+	}{
+		{"name=fixture.json", http.StatusInternalServerError},
+		{"all=true", http.StatusOK},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			manager := coreauth.NewManager(nil, nil, nil)
+			manager.RegisterExecutor(&privateRefreshErrorExecutor{refreshRecordExecutor{provider: "fixture"}})
+			_, err := manager.Register(t.Context(), &coreauth.Auth{ID: "fixture.json", Provider: "fixture", Status: coreauth.StatusActive, Metadata: map[string]any{"refresh_token": "fixture"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := &Handler{authManager: manager}
+			router := gin.New()
+			router.POST("/", h.RefreshAuthFiles)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/?"+tc.query, nil))
+			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), "refresh refused") || strings.Contains(rec.Body.String(), "fixture-private") {
+				t.Fatalf("expected a sanitized refresh failure, status = %d", rec.Code)
+			}
+		})
+	}
+}

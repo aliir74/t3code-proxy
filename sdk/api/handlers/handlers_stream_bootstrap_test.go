@@ -1333,3 +1333,57 @@ func TestExecuteStreamWithAuthManager_AllowsSplitOpenAIResponsesSSEEventLines(t 
 		t.Fatalf("unexpected second chunk.\nGot:  %q\nWant: %q", got[1], expectedData)
 	}
 }
+
+type truncatedBootstrapError struct{}
+
+func (truncatedBootstrapError) Error() string           { return "accepted stream ended early" }
+func (truncatedBootstrapError) StatusCode() int         { return http.StatusBadGateway }
+func (truncatedBootstrapError) IsStreamTruncated() bool { return true }
+
+func TestBootstrapDoesNotReplayAcceptedStream(t *testing.T) {
+	executor := &bootstrapStreamExecutor{stream: func(_ context.Context, call int) (*coreexecutor.StreamResult, error) {
+		chunks := make(chan coreexecutor.StreamChunk, 2)
+		// An interceptor can hide an initial upstream chunk from the client.
+		chunks <- coreexecutor.StreamChunk{Payload: []byte("drop")}
+		chunks <- coreexecutor.StreamChunk{Err: truncatedBootstrapError{}}
+		close(chunks)
+		return &coreexecutor.StreamResult{Chunks: chunks}, nil
+	}}
+	handler, _ := registerBootstrapExecutor(t, executor)
+	handler.SetPluginHost(&handlerInterceptorTestHost{interceptStreamChunk: func(_ context.Context, req pluginapi.StreamChunkInterceptRequest) pluginapi.StreamChunkInterceptResponse {
+		return pluginapi.StreamChunkInterceptResponse{DropChunk: string(req.Body) == "drop"}
+	}})
+	data, _, errs := handler.ExecuteStreamWithAuthManager(t.Context(), "openai", "bootstrap-model", []byte(`{"model":"bootstrap-model"}`), "")
+	for range data {
+		t.Error("unexpected downstream data")
+	}
+	msg := <-errs
+	if msg == nil || msg.StatusCode != http.StatusBadGateway || executor.Calls() != 1 {
+		t.Fatalf("got %v after %d calls, want one 502 with no replay", msg, executor.Calls())
+	}
+}
+
+func TestInvalidSSEDoesNotDisclosePayload(t *testing.T) {
+	err := validateSSEDataJSON([]byte("data: {\"text\":\"fixture-private\n\n"))
+	if err == nil || strings.Contains(err.Error(), "fixture-private") {
+		t.Fatal("expected a content-free validation error")
+	}
+}
+
+func TestKeepAliveBootstrapContainsProviderPanic(t *testing.T) {
+	executor := &bootstrapStreamExecutor{stream: func(context.Context, int) (*coreexecutor.StreamResult, error) {
+		panic("fixture-private")
+	}}
+	handler, _ := registerBootstrapExecutor(t, executor)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	data, _, errs, ok := handler.ExecuteStreamWithPreFTKeepAlive(c, t.Context(), nil, "openai", "bootstrap-model",
+		[]byte(`{"model":"bootstrap-model"}`), "", make(chan time.Time), nil)
+	msg, found := PendingStreamError(errs)
+	if !ok || data != nil || !found || msg.StatusCode != http.StatusInternalServerError || msg.Error.Error() != "internal server error" {
+		t.Fatal("expected a single sanitized bootstrap failure")
+	}
+	if _, open := <-errs; open {
+		t.Error("error channel remained open")
+	}
+}
