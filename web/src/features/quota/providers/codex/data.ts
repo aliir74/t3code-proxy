@@ -31,7 +31,7 @@ import {
   resolveCodexChatgptAccountId,
   resolveCodexPlanType,
   resolveCodexSubscriptionActiveUntil,
-  formatCodexResetLabel,
+  formatInstantShort,
   createStatusError,
   isCodexFile,
   isDisabledAuthFile,
@@ -112,14 +112,13 @@ export const buildCodexQuotaWindows = (
     allowed?: boolean
   ) => {
     if (!window) return;
-    const resetLabel = formatCodexResetLabel(window);
-    const usedPercentRaw = normalizeNumberValue(window.used_percent ?? window.usedPercent);
-    const isLimitReached = Boolean(limitReached) || allowed === false;
-    const usedPercent = usedPercentRaw ?? (isLimitReached && resetLabel !== '-' ? 100 : null);
-    // Keep the raw instant beside the label — see utils/quota/resetInstants.
     const resetAtMs =
       resolveResetMs([window.reset_at, window.resetAt]) ??
       parseOffsetSecondsToMs(window.reset_after_seconds ?? window.resetAfterSeconds, Date.now());
+    const resetLabel = resetAtMs === null ? '-' : formatInstantShort(resetAtMs);
+    const usedPercentRaw = normalizeNumberValue(window.used_percent ?? window.usedPercent);
+    const isLimitReached = Boolean(limitReached) || allowed === false;
+    const usedPercent = usedPercentRaw ?? (isLimitReached && resetAtMs !== null ? 100 : null);
     const periodHours = periodHoursFromSeconds(
       window.limit_window_seconds ?? window.limitWindowSeconds
     );

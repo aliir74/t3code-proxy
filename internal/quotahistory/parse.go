@@ -48,9 +48,9 @@ var errEmptyPayload = errors.New("empty or invalid usage payload")
 // weekly cap comes from limits[] (kind weekly_scoped, model "Fable"/"Fable 5"),
 // falling back to the legacy iguana_necktie window when it is not a dollar pool.
 func ParseClaudeUsage(body []byte) (map[string]Window, error) {
-	root := ojson.ParseBytes(body)
-	if !root.IsObject() {
-		return nil, errEmptyPayload
+	root, err := usageRoot(body)
+	if err != nil {
+		return nil, err
 	}
 	windows := make(map[string]Window)
 	for _, key := range []string{WindowFiveHour, WindowSevenDay, WindowSevenDayOpus} {
@@ -126,8 +126,8 @@ func isDollarWindow(raw ojson.Result) bool {
 // (GET https://api.anthropic.com/api/oauth/profile) to a plan id such as
 // "max_20x", "max_5x", "max", "pro", "team" or "free". It returns "" when unknown.
 func ParseClaudePlan(body []byte) string {
-	root := ojson.ParseBytes(body)
-	if !root.IsObject() {
+	root, err := usageRoot(body)
+	if err != nil {
 		return ""
 	}
 	org := root.Get("organization")
@@ -167,9 +167,9 @@ func ParseClaudePlan(body []byte) string {
 // without a window length fall back to primary/secondary order, like the panel.
 // It also returns the lower-cased plan_type.
 func ParseCodexUsage(body []byte, now time.Time) (map[string]Window, string, error) {
-	root := ojson.ParseBytes(body)
-	if !root.IsObject() {
-		return nil, "", errEmptyPayload
+	root, err := usageRoot(body)
+	if err != nil {
+		return nil, "", err
 	}
 	plan := firstString(root.Get("plan_type"), root.Get("planType"))
 	plan = strings.ToLower(plan)
@@ -219,7 +219,8 @@ func ParseCodexUsage(body []byte, now time.Time) (map[string]Window, string, err
 		estimated := !ok
 		reset := resetMs(firstExisting(raw.Get("reset_at"), raw.Get("resetAt")))
 		if reset == nil {
-			if after, okAfter := number(firstExisting(raw.Get("reset_after_seconds"), raw.Get("resetAfterSeconds"))); okAfter && after > 0 {
+			after, okAfter := number(firstExisting(raw.Get("reset_after_seconds"), raw.Get("resetAfterSeconds")))
+			if okAfter && after > 0 && after < float64(math.MaxInt64)/float64(time.Second) {
 				ms := now.Add(time.Duration(after * float64(time.Second))).UnixMilli()
 				reset = &ms
 			}
@@ -276,7 +277,8 @@ func resetMs(r ojson.Result) *int64 {
 }
 
 func unixToMs(v float64) int64 {
-	if v <= 0 {
+	// The panel cannot represent dates beyond the ECMAScript Date range.
+	if math.IsNaN(v) || v <= 0 || v > 8.64e15 {
 		return 0
 	}
 	if v < 1e11 {

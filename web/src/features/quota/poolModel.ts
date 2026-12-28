@@ -489,6 +489,8 @@ export interface AccountTrack {
   share: number;
   /** Backend window key this account contributes (e.g. `seven_day_fable`). */
   windowKey: string;
+  /** Expected time between polls, for distinguishing outages from sparse schedules. */
+  intervalMs?: number;
   /** Successful samples, ascending by time. */
   points: TrackPoint[];
 }
@@ -546,21 +548,14 @@ export function buildAccountTracks(
     const samples = byAccount.get(account.authIndex) ?? [];
     const windowKey = selectWindowKey(samples, choice, provider);
     if (!windowKey) return;
-    const points: TrackPoint[] = [];
+    const points = windowPoints(samples, windowKey, provider);
     let latestReading = -Infinity;
-    samples.forEach((sample) => {
-      if (sample.error) return;
-      latestReading = Math.max(latestReading, sample.t);
-      const window: QuotaHistoryWindow | undefined = sample.windows[windowKey];
-      if (!window || window.usedPercent == null) return;
-      points.push({
-        t: sample.t,
-        remaining: clampPercent(100 - window.usedPercent),
-        resetsAt: window.resetsAt,
-        periodHours: window.periodHours,
-      });
-    });
-    if (provider === 'antigravity') dropTransientRefills(points);
+    for (let i = samples.length - 1; i >= 0; i -= 1) {
+      if (!samples[i].error) {
+        latestReading = samples[i].t;
+        break;
+      }
+    }
     if (points.length === 0) return;
     // The account still reports but no longer lists this window (Antigravity
     // drops a model group an account loses): it has left this pool, and its
@@ -573,6 +568,7 @@ export function buildAccountTracks(
       weight: weightForAccount(account, weights),
       share: 1,
       windowKey,
+      intervalMs: history.intervalSeconds * 1000,
       points,
     });
   });
@@ -581,6 +577,29 @@ export function buildAccountTracks(
     track.share = heaviest > 0 ? track.weight / heaviest : 1;
   });
   return tracks;
+}
+
+/** Successful readings of one window, shared by the pool and reset calendar. */
+export function windowPoints(
+  samples: readonly QuotaHistorySample[],
+  key: string,
+  provider: PoolProvider,
+  until = Infinity
+): TrackPoint[] {
+  const points: TrackPoint[] = [];
+  for (const sample of samples) {
+    if (sample.error || sample.t > until) continue;
+    const window = sample.windows[key];
+    if (window?.usedPercent == null) continue;
+    points.push({
+      t: sample.t,
+      remaining: clampPercent(100 - window.usedPercent),
+      resetsAt: window.resetsAt,
+      periodHours: window.periodHours,
+    });
+  }
+  if (provider === 'antigravity') dropTransientRefills(points);
+  return points;
 }
 
 /** How long a window may go unreported before it counts as retired. */
@@ -592,6 +611,38 @@ const SUSPECT_REFILL_POINTS = 20;
 /** Readings returning to within this many points of the earlier level undo the refill. */
 const REFILL_UNDONE_POINTS = 10;
 const REFILL_SLACK_MS = 10 * MINUTE_MS;
+
+/**
+ * A changed deadline alone can be a correction. For an unscheduled refill,
+ * use the first reading that shows it. Ignore small counter corrections and
+ * partial increases far from full, which need not start a fresh allowance.
+ */
+export function resetBetween(previous: TrackPoint, point: TrackPoint): number | null {
+  const due = previous.resetsAt;
+  const rise = point.remaining - previous.remaining;
+  if (due !== null && due > previous.t && due <= point.t) {
+    // A provider can postpone a deadline just as we cross it. A small
+    // revision with a continuing counter is still the same window.
+    const tolerance = Math.max(HOUR_MS, (previous.periodHours ?? 0) * HOUR_MS * 0.02);
+    if (
+      point.resetsAt !== null &&
+      point.resetsAt > point.t &&
+      point.resetsAt - due <= tolerance &&
+      rise < JUMP_MIN_POINTS
+    )
+      return null;
+    return due;
+  }
+  if (point.t <= previous.t || rise < JUMP_MIN_POINTS) return null;
+  const opened =
+    point.resetsAt !== null && point.periodHours
+      ? point.resetsAt - point.periodHours * HOUR_MS
+      : null;
+  if (point.remaining >= 90 || (opened !== null && opened > previous.t && opened <= point.t)) {
+    return point.t;
+  }
+  return null;
+}
 
 /**
  * Antigravity sometimes answers with every window untouched while an account
@@ -654,7 +705,12 @@ export function remainingAt(track: AccountTrack, t: number): number {
   const index = lastIndexAtOrBefore(track.points, t);
   if (index < 0) return track.points[0].remaining;
   const point = track.points[index];
-  if (point.resetsAt !== null && point.resetsAt <= t) return 100;
+  // A deadline already expired when sampled cannot supersede that reading.
+  if (point.resetsAt !== null && point.resetsAt > point.t && point.resetsAt <= t) {
+    // When replaying history, suppress spikes at a subsequently corrected deadline.
+    const next = track.points[index + 1];
+    if (!next || resetBetween(point, next) !== null) return 100;
+  }
   return point.remaining;
 }
 
@@ -723,58 +779,71 @@ interface BurnObservation {
   tickRate: number;
 }
 
-/** Ignore future observations and split tick timing at refills. */
-function observeBurn(track: AccountTrack, now: number, hours: number): BurnObservation {
+const observationGapMs = (track: AccountTrack) =>
+  Math.max(CURRENT_WINDOW_GRACE_MS, 3 * (track.intervalMs ?? 0));
+
+/** Use the current run of polls for recent demand. The sustained average can
+ * also use older runs, excluding both the time and the usage across outages. */
+function observeBurn(
+  track: AccountTrack,
+  now: number,
+  hours: number,
+  sustained = false
+): BurnObservation {
   const start = now - hours * HOUR_MS;
   const last = lastIndexAtOrBefore(track.points, now);
   const first = Math.max(0, lastIndexAtOrBefore(track.points, start));
-  if (last <= first) return { consumed: 0, coverageHours: 0, tickRate: 0 };
-  const from = Math.max(start, track.points[first].t);
+  const grace = 3 * (track.intervalMs ?? 0);
+  const gap = observationGapMs(track);
+  const empty = { consumed: 0, coverageHours: 0, tickRate: 0 };
+  if (last <= first) return empty;
   const until = track.points[last].t;
-  const coverageHours = (until - from) / HOUR_MS;
+  if (now - until > Math.max(HOUR_MS, grace)) return empty;
+
+  let coverageMs = 0;
   let consumed = 0;
-  let timedConsumption = 0;
-  let timedHours = 0;
-  let firstTick: { t: number; observedAt: number; consumed: number } | null = null;
+  let split = false;
+  let firstTick: { t: number; consumed: number } | null = null;
   let lastTick: { t: number; observedAt: number; consumed: number } | null = null;
-  const finishTicks = (end: number) => {
-    if (firstTick && lastTick && lastTick.t > firstTick.t) {
-      const amount = lastTick.consumed - firstTick.consumed;
-      // A long unchanged tail is evidence that the burst has ended.
-      const interval = (lastTick.t - firstTick.t) / Math.max(1, amount);
-      timedConsumption += amount;
-      timedHours +=
-        (lastTick.t - firstTick.t + Math.max(0, end - lastTick.observedAt - interval)) / HOUR_MS;
-    }
-    firstTick = null;
-    lastTick = null;
-  };
-  let previous = track.points[first];
   for (let i = first + 1; i <= last; i += 1) {
+    const previous = track.points[i - 1];
     const point = track.points[i];
-    const reset = previous.resetsAt;
-    const refilled = reset !== null && reset > previous.t && reset <= point.t;
-    if (refilled || point.remaining > previous.remaining) {
-      finishTicks(refilled ? reset : point.t);
+    if (point.t <= previous.t) continue;
+    if (point.t - previous.t > gap) {
+      if (!sustained) {
+        consumed = coverageMs = 0;
+        firstTick = lastTick = null;
+        split = false;
+      }
+      continue;
     }
-    const baseline = refilled ? 100 : previous.remaining;
-    const drop = Math.max(0, baseline - point.remaining);
-    if (point.t > start && drop > 0) {
-      consumed += drop;
-      // Midpoint of the polling bracket, bounded by the selected lookback.
-      const t = (Math.max(from, refilled ? reset : previous.t) + point.t) / 2;
-      lastTick = { t, observedAt: point.t, consumed };
-      firstTick ??= lastTick;
-    }
-    previous = point;
+    coverageMs += point.t - Math.max(start, previous.t);
+    const reset = resetBetween(previous, point);
+    if (reset !== null || point.remaining > previous.remaining) split = true;
+    const drop = (reset !== null ? 100 : previous.remaining) - point.remaining;
+    if (drop <= 0) continue;
+    // Only the overlap belongs to this lookback. A scheduled reset narrows
+    // the polling bracket, an inferred refill can be anywhere between polls.
+    const after = reset !== null && reset === previous.resetsAt ? reset : previous.t;
+    const from = Math.max(start, after);
+    consumed += after < start ? drop * ((point.t - start) / (point.t - after)) : drop;
+    if (sustained || split) continue;
+    lastTick = { t: (from + point.t) / 2, observedAt: point.t, consumed };
+    firstTick ??= lastTick;
   }
-  finishTicks(until);
-  return {
-    consumed,
-    coverageHours,
-    tickRate:
-      timedHours > 0 ? timedConsumption / Math.max(0.5, timedHours) : consumed / coverageHours,
-  };
+
+  if (coverageMs <= 0) return empty;
+  const coverageHours = coverageMs / HOUR_MS;
+  // Tick timing only makes sense within one uninterrupted counter. Across
+  // resets, average all measured usage, including isolated ticks and idle time.
+  let tickRate = consumed / coverageHours;
+  if (!sustained && !split && firstTick && lastTick && lastTick.t > firstTick.t) {
+    const amount = lastTick.consumed - firstTick.consumed;
+    const interval = (lastTick.t - firstTick.t) / Math.max(1, amount);
+    const idle = Math.max(0, until - lastTick.observedAt - interval);
+    tickRate = amount / Math.max(0.5, (lastTick.t - firstTick.t + idle) / HOUR_MS);
+  }
+  return { consumed, coverageHours, tickRate };
 }
 
 /** Recorded hours of the widened 24h window that make a tickless record a measurement. */
@@ -792,7 +861,11 @@ export function estimateBurnRate(
 ): BurnEstimate {
   let usedHours = Math.min(24, Math.max(0.5, windowHours));
   let observations = tracks.map((track) => observeBurn(track, now, usedHours));
-  const ticks = () => observations.reduce((sum, observation) => sum + observation.consumed, 0);
+  const ticks = () =>
+    observations.reduce(
+      (sum, observation) => sum + (observation.coverageHours >= 0.5 ? observation.consumed : 0),
+      0
+    );
   while (ticks() < 3 && usedHours < 24) {
     usedHours = Math.min(24, usedHours * 2);
     observations = tracks.map((track) => observeBurn(track, now, usedHours));
@@ -808,9 +881,9 @@ export function estimateBurnRate(
   let sustainedRate = 0;
   observations.forEach((observation, index) => {
     if (observation.coverageHours >= 0.5) rate += observation.tickRate * tracks[index].share;
-    const sustained = observeBurn(tracks[index], now, 7 * 24);
+    const sustained = observeBurn(tracks[index], now, 7 * 24, true);
     if (sustained.coverageHours >= 0.5) {
-      sustainedRate += (sustained.consumed / sustained.coverageHours) * tracks[index].share;
+      sustainedRate += sustained.tickRate * tracks[index].share;
     }
   });
   return {
@@ -1115,7 +1188,7 @@ function learnShortWindow(
   for (let i = 1; i < samples.length; i += 1) {
     const previous = samples[i - 1];
     const current = samples[i];
-    if (previous.t < now - 7 * DAY_MS) continue;
+    if (previous.t < now - 7 * DAY_MS || current.t - previous.t > observationGapMs(track)) continue;
     const pw = previous.windows[track.windowKey];
     const cw = current.windows[track.windowKey];
     const ps = previous.windows[key];
@@ -1149,7 +1222,10 @@ function learnShortWindow(
   }
   return {
     ratio: weekly / short,
-    remaining: window.resetsAt !== null && window.resetsAt <= now ? 100 : 100 - window.usedPercent,
+    remaining:
+      window.resetsAt !== null && window.resetsAt > last.t && window.resetsAt <= now
+        ? 100
+        : 100 - window.usedPercent,
     nextReset,
     periodMs: 5 * HOUR_MS,
   };
@@ -1256,7 +1332,11 @@ const clip = (points: readonly SeriesPoint[], from: number, to: number): SeriesP
 
 export function buildPoolView(history: QuotaHistory, options: PoolViewOptions): PoolView {
   const { provider, now, spanStart, spanEnd, burnWindowHours } = options;
-  const tracks = buildAccountTracks(history, provider, options.window, options.weights);
+  // Replaying a corrected deadline may consult the next poll, but never one beyond now.
+  const asOf = history.samples.some((sample) => sample.t > now)
+    ? { ...history, samples: history.samples.filter((sample) => sample.t <= now) }
+    : history;
+  const tracks = buildAccountTracks(asOf, provider, options.window, options.weights);
   const max = poolMax(tracks);
   const empty: PoolView = {
     provider,
@@ -1293,7 +1373,7 @@ export function buildPoolView(history: QuotaHistory, options: PoolViewOptions): 
   const factor = FUTURE_USAGE_FACTOR[options.futureUsage];
   const simEnd = Math.max(spanEnd, now + (options.minProjectionMs ?? 8 * DAY_MS));
   const simAccounts = simAccountsAt(tracks, now);
-  const byAccount = samplesByAccount(history);
+  const byAccount = samplesByAccount(asOf);
   simAccounts.forEach((account, index) => {
     const samples = byAccount.get(account.authIndex) ?? [];
     account.shortWindow = learnShortWindow(samples, tracks[index], now);

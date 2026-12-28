@@ -153,6 +153,22 @@ describe('projection', () => {
     expect(bars.at(-1)!.clippedEnd).toBe(true);
   });
 
+  test('missing daily readings leave intervening bars with unknown unspent amounts', () => {
+    const bars = projectResetLane(
+      lane({
+        periodHours: 24,
+        periodClass: 'day:1',
+        observed: [{ at: NOW - 2 * DAY, unspent: 12 }],
+        resetsAt: NOW + DAY,
+      }),
+      start,
+      NOW + DAY,
+      NOW
+    );
+    expect(bars.map((bar) => bar.remaining)).toEqual([12, null, null, 40]);
+    expect(bars.every((bar) => bar.endMs - bar.startMs === DAY)).toBe(true);
+  });
+
   test('usage-triggered windows draw only the current one', () => {
     const bars = projectResetLane(
       lane({

@@ -9,6 +9,7 @@
 import type { ApiError } from '@/types';
 import { isRecord } from '@/utils/helpers';
 import { splitMistralBudgets } from '@/utils/quota/mistralBudgets';
+import { resolveResetMs } from '@/utils/quota/resetInstants';
 import { apiClient } from './client';
 
 export interface QuotaHistoryWindow {
@@ -116,7 +117,7 @@ const normalizeWindow = (value: unknown): QuotaHistoryWindow | null => {
   const budget = normalizeBudget(value);
   return {
     usedPercent: finiteNumber(value.used_percent ?? value.usedPercent),
-    resetsAt: epochMs(value.resets_at ?? value.resetsAt),
+    resetsAt: resolveResetMs([value.resets_at, value.resetsAt]),
     periodHours: finiteNumber(value.period_hours ?? value.periodHours),
     ...(typeof value.label === 'string' && value.label.trim() ? { label: value.label.trim() } : {}),
     ...(budget ? { budget } : {}),

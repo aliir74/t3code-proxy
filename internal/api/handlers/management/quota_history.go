@@ -193,9 +193,12 @@ func (h *Handler) quotaHistoryRequest(ctx context.Context, auth *coreauth.Auth, 
 			log.Errorf("quota-history: response body close error: %v", errClose)
 		}
 	}()
-	body, errRead := io.ReadAll(io.LimitReader(resp.Body, quotaHistoryMaxBodyBytes))
+	body, errRead := io.ReadAll(io.LimitReader(resp.Body, quotaHistoryMaxBodyBytes+1))
 	if errRead != nil {
 		return resp.StatusCode, nil, errors.New("failed to read response")
+	}
+	if len(body) > quotaHistoryMaxBodyBytes {
+		return resp.StatusCode, nil, errors.New("quota response too large")
 	}
 	return resp.StatusCode, body, nil
 }

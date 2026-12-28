@@ -278,3 +278,29 @@ func TestXAIQuotaSkipsReplacedCredential(t *testing.T) {
 		t.Fatal("a stale quota read must not renew or use a replacement credential")
 	}
 }
+
+func TestQuotaHistoryResponseLimit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		size := quotaHistoryMaxBodyBytes
+		if req.URL.Path == "/over" {
+			size++
+		}
+		_, _ = io.WriteString(w, "{}"+strings.Repeat(" ", size-2))
+	}))
+	defer server.Close()
+	h := NewHandler(&config.Config{}, "", nil)
+	auth := &coreauth.Auth{ID: "fixture", Provider: "meta"}
+	for _, path := range []string{"/exact", "/over"} {
+		status, body, err := h.quotaHistoryDo(t.Context(), auth, http.MethodGet, server.URL+path, nil)
+		if status != http.StatusOK {
+			t.Fatalf("%s status = %d", path, status)
+		}
+		if path == "/exact" {
+			if err != nil || len(body) != quotaHistoryMaxBodyBytes {
+				t.Errorf("at limit: %d bytes, %v", len(body), err)
+			}
+		} else if err == nil || err.Error() != "quota response too large" || body != nil {
+			t.Errorf("over limit: %d bytes, %v", len(body), err)
+		}
+	}
+}
