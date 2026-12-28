@@ -457,6 +457,10 @@
   transform: rotate(45deg);
 }
 
+.mobileLabel {
+  display: none;
+}
+
 /* ---------- narrow screens: account above its lanes ---------- */
 
 @include mobile {
@@ -507,11 +511,20 @@
     padding: 0 8px;
   }
 
-  .whenCell {
-    width: auto;
-  }
+  .nextTable {
+    @include stacked-table(minmax(0, 1fr) minmax(0, 1fr));
 
-  .unspentCell {
-    width: auto;
+    .mobileLabel {
+      display: block;
+    }
+
+    .whoCell {
+      grid-area: 1 / 1 / 2 / -1;
+    }
+
+    .ellipsis {
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
   }
 }

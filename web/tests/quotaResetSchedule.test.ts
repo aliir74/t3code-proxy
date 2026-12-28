@@ -286,3 +286,16 @@ describe('nextRecoveryMs', () => {
     expect(nextRecoveryMs('claude', quota, NOW)).toBeNull();
   });
 });
+
+test('invalid partial readings cannot hide the next valid recovery', () => {
+  expect(
+    pickSoonestRowId(
+      [
+        { rowId: 'unknown', atMs: NaN, kind: 'window' },
+        { rowId: 'expired', atMs: NOW, kind: 'window' },
+        { rowId: 'pending', atMs: NOW + 1, kind: 'window' },
+      ],
+      NOW
+    )
+  ).toBe('pending');
+});

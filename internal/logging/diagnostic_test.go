@@ -109,3 +109,22 @@ func TestSafeErrorDiagnosticDoesNotExtractURLQueryValues(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactDiagnosticLine(t *testing.T) {
+	for _, line := range []string{
+		"Cookie: fixture-private", "Set-Cookie: a=b; other=fixture-private",
+		"Authorization: fixture-private", "https://user:fixture-private@host/path",
+		`{"refreshToken":"fixture-private"}`, "X-Api-Key: fixture-private",
+		"GET /?code=fixture-private", "GET /?x-amz-signature=fixture-private",
+		"access%255Ftoken%253Dfixture-private", "Bearer fixture-private",
+	} {
+		if RedactDiagnosticLine(line) != "[REDACTED]" {
+			t.Error("credential-bearing diagnostic was not removed")
+		}
+	}
+	for _, line := range []string{"quota at 70%", "status code=502", "access token expired", "GET /v1/models"} {
+		if RedactDiagnosticLine(line) != line {
+			t.Error("ordinary diagnostic was dropped")
+		}
+	}
+}

@@ -240,6 +240,14 @@ export function installHubPagesFixture(base: AxiosAdapter): void {
         ],
       });
     }
+    // One archived summary is available. The other simulates a log that
+    // rotated away between listing and opening it.
+    if (
+      method === 'get' &&
+      path === '/observability/logs/errors/error-v1-messages-2026-11-14T17-03-51.log'
+    ) {
+      return respond(new Blob(['=== REQUEST DIAGNOSTIC ===\nMethod: POST\nStatus: 502\n']));
+    }
     if (method === 'get' && path === '/plugins') return respond(PLUGINS);
     if (method === 'get' && path === '/plugins/store') return respond(STORE);
     if (method === 'get' && path.startsWith('/config/plugins/configs/')) {

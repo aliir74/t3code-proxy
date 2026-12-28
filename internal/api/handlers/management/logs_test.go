@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -742,7 +743,7 @@ func TestGetRequestLogByID_SelectsLatestOnReusedID(t *testing.T) {
 	oldPath := filepath.Join(dir, "v1_chat_completions-2026-09-23T100000-00000000.log")
 	newPath := filepath.Join(dir, "v1_chat_completions-2026-09-23T110000-00000000.log")
 
-	if errWrite := os.WriteFile(oldPath, []byte("old log content"), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(oldPath, []byte("Status: 400\n"), 0o644); errWrite != nil {
 		t.Fatalf("write old log: %v", errWrite)
 	}
 	oldTime := time.Now().Add(-time.Hour)
@@ -750,7 +751,7 @@ func TestGetRequestLogByID_SelectsLatestOnReusedID(t *testing.T) {
 		t.Fatalf("chtimes old log: %v", errChtimes)
 	}
 
-	if errWrite := os.WriteFile(newPath, []byte("new log content"), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(newPath, []byte("Status: 401\n"), 0o644); errWrite != nil {
 		t.Fatalf("write new log: %v", errWrite)
 	}
 
@@ -765,8 +766,8 @@ func TestGetRequestLogByID_SelectsLatestOnReusedID(t *testing.T) {
 		t.Fatalf("status = %d, want 200, body: %s", rec.Code, rec.Body.String())
 	}
 
-	if body := rec.Body.String(); body != "new log content" {
-		t.Fatalf("body = %q, want %q", body, "new log content")
+	if body := rec.Body.String(); !strings.HasSuffix(body, "Status: 401\n") {
+		t.Fatalf("body = %q, want %q", body, "Status: 401\n")
 	}
 }
 
@@ -777,10 +778,10 @@ func TestGetRequestLogByID_SelectsLatestOnSameModTimeTieBreak(t *testing.T) {
 	file1 := filepath.Join(dir, "v1_chat_completions-2026-09-23T100000-00000000.log")
 	file2 := filepath.Join(dir, "v1_chat_completions-2026-09-23T100000_1-00000000.log")
 
-	if errWrite := os.WriteFile(file1, []byte("file1 content"), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(file1, []byte("Status: 402\n"), 0o644); errWrite != nil {
 		t.Fatalf("write file1: %v", errWrite)
 	}
-	if errWrite := os.WriteFile(file2, []byte("file2 content"), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(file2, []byte("Status: 403\n"), 0o644); errWrite != nil {
 		t.Fatalf("write file2: %v", errWrite)
 	}
 	sameTime := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -802,8 +803,8 @@ func TestGetRequestLogByID_SelectsLatestOnSameModTimeTieBreak(t *testing.T) {
 		t.Fatalf("status = %d, want 200, body: %s", rec.Code, rec.Body.String())
 	}
 
-	if body := rec.Body.String(); body != "file2 content" {
-		t.Fatalf("body = %q, want %q", body, "file2 content")
+	if body := rec.Body.String(); !strings.HasSuffix(body, "Status: 403\n") {
+		t.Fatalf("body = %q, want %q", body, "Status: 403\n")
 	}
 }
 
@@ -814,10 +815,10 @@ func TestGetRequestLogByID_SelectsLatestOnSameModTimeSequence9Vs10(t *testing.T)
 	file9 := filepath.Join(dir, "v1_chat_completions-2026-09-23T100000_9-00000000.log")
 	file10 := filepath.Join(dir, "v1_chat_completions-2026-09-23T100000_10-00000000.log")
 
-	if errWrite := os.WriteFile(file9, []byte("file9 content"), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(file9, []byte("Status: 404\n"), 0o644); errWrite != nil {
 		t.Fatalf("write file9: %v", errWrite)
 	}
-	if errWrite := os.WriteFile(file10, []byte("file10 content"), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(file10, []byte("Status: 405\n"), 0o644); errWrite != nil {
 		t.Fatalf("write file10: %v", errWrite)
 	}
 	sameTime := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -839,8 +840,8 @@ func TestGetRequestLogByID_SelectsLatestOnSameModTimeSequence9Vs10(t *testing.T)
 		t.Fatalf("status = %d, want 200, body: %s", rec.Code, rec.Body.String())
 	}
 
-	if body := rec.Body.String(); body != "file10 content" {
-		t.Fatalf("body = %q, want %q (numerical sequence 10 must beat 9)", body, "file10 content")
+	if body := rec.Body.String(); !strings.HasSuffix(body, "Status: 405\n") {
+		t.Fatalf("body = %q, want %q (numerical sequence 10 must beat 9)", body, "Status: 405\n")
 	}
 }
 
@@ -851,10 +852,10 @@ func TestGetRequestLogByID_SelectsLatestAcrossTimestampsWithSequenceOnModTimeTie
 	oldFileWithSeq := filepath.Join(dir, "v1_chat_completions-2026-09-23T100000_9-00000000.log")
 	newFileWithoutSeq := filepath.Join(dir, "v1_chat_completions-2026-09-23T110000-00000000.log")
 
-	if errWrite := os.WriteFile(oldFileWithSeq, []byte("old with seq content"), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(oldFileWithSeq, []byte("Status: 406\n"), 0o644); errWrite != nil {
 		t.Fatalf("write oldFileWithSeq: %v", errWrite)
 	}
-	if errWrite := os.WriteFile(newFileWithoutSeq, []byte("new without seq content"), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(newFileWithoutSeq, []byte("Status: 407\n"), 0o644); errWrite != nil {
 		t.Fatalf("write newFileWithoutSeq: %v", errWrite)
 	}
 	sameTime := time.Date(2026, 9, 23, 11, 0, 0, 0, time.UTC)
@@ -876,8 +877,8 @@ func TestGetRequestLogByID_SelectsLatestAcrossTimestampsWithSequenceOnModTimeTie
 		t.Fatalf("status = %d, want 200, body: %s", rec.Code, rec.Body.String())
 	}
 
-	if body := rec.Body.String(); body != "new without seq content" {
-		t.Fatalf("body = %q, want %q (timestamp T110000 must beat T100000 even if older had higher sequence)", body, "new without seq content")
+	if body := rec.Body.String(); !strings.HasSuffix(body, "Status: 407\n") {
+		t.Fatalf("body = %q, want %q (timestamp T110000 must beat T100000 even if older had higher sequence)", body, "Status: 407\n")
 	}
 }
 
@@ -888,10 +889,10 @@ func TestGetRequestLogByID_SelectsLatestCrossYearBoundaryOnModTimeTie(t *testing
 	oldYearFile := filepath.Join(dir, "v1_chat_completions-2026-12-31T235959-00000000.log")
 	newYearFile := filepath.Join(dir, "v1_chat_completions-2027-01-01T000000-00000000.log")
 
-	if errWrite := os.WriteFile(oldYearFile, []byte("2026 content"), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(oldYearFile, []byte("Status: 408\n"), 0o644); errWrite != nil {
 		t.Fatalf("write oldYearFile: %v", errWrite)
 	}
-	if errWrite := os.WriteFile(newYearFile, []byte("2027 content"), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(newYearFile, []byte("Status: 409\n"), 0o644); errWrite != nil {
 		t.Fatalf("write newYearFile: %v", errWrite)
 	}
 	sameTime := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -913,8 +914,8 @@ func TestGetRequestLogByID_SelectsLatestCrossYearBoundaryOnModTimeTie(t *testing
 		t.Fatalf("status = %d, want 200, body: %s", rec.Code, rec.Body.String())
 	}
 
-	if body := rec.Body.String(); body != "2027 content" {
-		t.Fatalf("body = %q, want %q (2027-01-01 must beat 2026-12-31 on mod time tie)", body, "2027 content")
+	if body := rec.Body.String(); !strings.HasSuffix(body, "Status: 409\n") {
+		t.Fatalf("body = %q, want %q (2027-01-01 must beat 2026-12-31 on mod time tie)", body, "Status: 409\n")
 	}
 }
 
@@ -923,7 +924,7 @@ func TestGetRequestLogByID_MatchesFullUUIDAndShortID(t *testing.T) {
 	h := newLogsTestHandler(dir, true)
 
 	logPath := filepath.Join(dir, "v1_chat_completions-2026-09-28T100000-1234abcd.log")
-	if errWrite := os.WriteFile(logPath, []byte("uuid v7 request log content"), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(logPath, []byte("Status: 410\n"), 0o644); errWrite != nil {
 		t.Fatalf("write log: %v", errWrite)
 	}
 
@@ -937,8 +938,8 @@ func TestGetRequestLogByID_MatchesFullUUIDAndShortID(t *testing.T) {
 	if recShort.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200, body: %s", recShort.Code, recShort.Body.String())
 	}
-	if body := recShort.Body.String(); body != "uuid v7 request log content" {
-		t.Fatalf("body = %q, want %q", body, "uuid v7 request log content")
+	if body := recShort.Body.String(); !strings.HasSuffix(body, "Status: 410\n") {
+		t.Fatalf("body = %q, want %q", body, "Status: 410\n")
 	}
 
 	// 2. Fetch via full 36-char UUID string ending with same 8 chars
@@ -951,8 +952,8 @@ func TestGetRequestLogByID_MatchesFullUUIDAndShortID(t *testing.T) {
 	if recFull.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200, body: %s", recFull.Code, recFull.Body.String())
 	}
-	if body := recFull.Body.String(); body != "uuid v7 request log content" {
-		t.Fatalf("body = %q, want %q", body, "uuid v7 request log content")
+	if body := recFull.Body.String(); !strings.HasSuffix(body, "Status: 410\n") {
+		t.Fatalf("body = %q, want %q", body, "Status: 410\n")
 	}
 }
 
@@ -1012,4 +1013,65 @@ func TestLogCursorResumesFromScannedBoundary(t *testing.T) {
 	if want := []string{"second", "third"}; resp.CursorReset || !reflect.DeepEqual(resp.Lines, want) {
 		t.Fatalf("resumed lines = %q, reset = %t, want %q without reset", resp.Lines, resp.CursorReset, want)
 	}
+}
+
+func TestRequestDiagnosticDownloadsOnlyMetadata(t *testing.T) {
+	dir := t.TempDir()
+	h := newLogsTestHandler(dir, true)
+	const name = "error-v1-1234abcd.log"
+	content := "=== REQUEST INFO ===\nURL: /fixture-private\nMethod: POST\nTimestamp: 2026-12-20T12:00:00Z\n" +
+		"=== HEADERS ===\nCookie: fixture-private\n=== REQUEST BODY ===\nfixture-private\n" +
+		strings.Repeat("x", 8192) + "Status: 401\n=== RESPONSE ===\nStatus: 502\nSet-Cookie: fixture-private\ndata: fixture-private\n"
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{"name": name, "id": "1234abcd"} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		c.Params = gin.Params{{Key: key, Value: value}}
+		if key == "name" {
+			h.DownloadRequestErrorLog(c)
+		} else {
+			h.GetRequestLogByID(c)
+		}
+		body := rec.Body.String()
+		if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || strings.Contains(body, "fixture-private") || strings.Contains(body, "401") || !strings.Contains(body, "Method: POST\nTimestamp: 2026-12-20T12:00:00Z\nStatus: 502") {
+			t.Error("expected only diagnostic metadata in the download")
+		}
+	}
+	if original, errRead := os.ReadFile(path); errRead != nil || string(original) != content {
+		t.Error("download modified the local log")
+	}
+}
+
+func TestLogDiagnosticConcurrentConfigAndCursor(t *testing.T) {
+	dir := t.TempDir()
+	h := newLogsTestHandler(dir, true)
+	writeMainLog(t, dir, "plain\n")
+	initial := performGetLogs(t, h, "/logs?limit=1")
+	appendMainLog(t, dir, "Cookie: fixture-private\nAuthorization: fixture-private\n?access%5Ftoken%3Dfixture-private\nplain\n")
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 25 {
+			h.SetConfig(&config.Config{LoggingToFile: true})
+			h.SetLogDirectory(dir)
+		}
+	})
+	for _, query := range []string{"", "?limit=4", "?cursor=" + url.QueryEscape(initial.NextCursor)} {
+		wg.Go(func() {
+			for range 10 {
+				response := performGetLogs(t, h, "/logs"+query)
+				if n := len(response.Lines); n < 4 || !reflect.DeepEqual(response.Lines[n-4:], []string{"[REDACTED]", "[REDACTED]", "[REDACTED]", "plain"}) {
+					t.Error("wrong diagnostic lines")
+					return
+				}
+				if next := performGetLogs(t, h, "/logs?cursor="+url.QueryEscape(response.NextCursor)); len(next.Lines) != 0 {
+					t.Error("redaction changed cursor offsets")
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

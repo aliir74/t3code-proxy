@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -454,7 +455,7 @@ func (r *Recorder) sample(ctx context.Context, auth *coreauth.Auth) record {
 		errFetch = errEmptyPayload
 	}
 	if errFetch != nil {
-		rec.Error = errFetch.Error()
+		rec.Error = quotaDiagnostic(errFetch.Error())
 		log.Debugf("quota-history: %s auth %s: %s", providerOf(auth), auth.Index, rec.Error)
 		return rec
 	}
@@ -652,10 +653,32 @@ func (r *Recorder) request(ctx context.Context, auth *coreauth.Auth, method, url
 	return body, nil
 }
 
-// errorReason returns the reason code of a Google RPC error
-// (error.details[].reason, such as VALIDATION_REQUIRED). Only upper-case
-// identifiers are kept, so no message text, URL or account data reaches the
-// stored error.
+var quotaHTTPStatus = regexp.MustCompile(`^HTTP [1-5][0-9]{2}$`)
+
+// Transport errors can include signed URLs. Apply the same allowlist before
+// recording and when serving history written by older versions.
+func quotaDiagnostic(message string) string {
+	switch message {
+	case "", "request failed", "token refresh due", "sign in required", "auth token refresh failed",
+		"auth token not found", "failed to build request", "failed to read response", "quota response too large",
+		"no request transport", "missing Meta DCA credential", "missing Antigravity project ID",
+		"invalid Antigravity project ID", "no quota provider", "plugin quota request failed",
+		"qoder token exchange returned no token", errEmptyPayload.Error(), context.Canceled.Error(), context.DeadlineExceeded.Error():
+		return message
+	}
+	if len(message) >= len("HTTP 400") {
+		status := message[:len("HTTP 400")]
+		if quotaHTTPStatus.MatchString(status) {
+			if reason, ok := strings.CutPrefix(message[len(status):], " "); ok && isReasonCode(reason) {
+				return message
+			}
+			return status
+		}
+	}
+	return "request failed"
+}
+
+// Only known provider reason codes are safe to retain.
 func errorReason(body []byte) string {
 	for _, detail := range ojson.ParseBytes(body).Get("error.details").Array() {
 		reason := detail.Get("reason").String()
@@ -667,15 +690,12 @@ func errorReason(body []byte) string {
 }
 
 func isReasonCode(value string) bool {
-	if value == "" || len(value) > 64 {
-		return false
+	switch value {
+	case "VALIDATION_REQUIRED", "RATE_LIMIT_EXCEEDED", "QUOTA_EXCEEDED", "SERVICE_DISABLED",
+		"ACCESS_TOKEN_SCOPE_INSUFFICIENT", "API_KEY_INVALID", "BILLING_DISABLED":
+		return true
 	}
-	for _, r := range value {
-		if (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' {
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 func (r *Recorder) setPlan(authIndex, plan string) {
@@ -728,13 +748,14 @@ func (r *Recorder) history(since, until, window int64) (History, error) {
 	}
 	defer r.wg.Done()
 	out.Enabled = true
-	if until <= 0 {
+	// A fast client clock must not expose future samples after a hub clock rollback.
+	if until <= 0 || until > out.Now {
 		until = out.Now
 	}
 	if since <= 0 {
 		since = until - DefaultRange.Milliseconds()
 	}
-	out.Accounts = r.accounts()
+	out.Accounts = r.accountsAt(now)
 	listed := make(map[string]bool, len(out.Accounts))
 	for _, account := range out.Accounts {
 		listed[account.AuthIndex] = true
@@ -745,6 +766,7 @@ func (r *Recorder) history(since, until, window int64) (History, error) {
 		if rec.Windows == nil {
 			rec.Windows = map[string]Window{}
 		}
+		rec.Error = quotaDiagnostic(rec.Error)
 		out.Samples = append(out.Samples, rec.Sample)
 	})
 	if errScan != nil {
@@ -779,11 +801,13 @@ func downsample(samples []Sample, max int) []Sample {
 	next := make(map[windowID]int)
 	keep := make([]bool, len(samples))
 	reserved := make(map[string]int)
+	var after []int
 	for i := len(samples) - 1; i >= 0; i-- {
 		s := samples[i]
-		if counts[s.AuthIndex] <= max || s.Error != "" || reserved[s.AuthIndex]+2 > max/2 {
+		if counts[s.AuthIndex] <= max || s.Error != "" || reserved[s.AuthIndex] >= max/2 {
 			continue
 		}
+		after = after[:0]
 		for key, w := range s.Windows {
 			id := windowID{s.AuthIndex, key}
 			j, ok := next[id]
@@ -795,13 +819,28 @@ func downsample(samples []Sample, max int) []Sample {
 			if !due && samples[j].Windows[key].UsedPercent >= w.UsedPercent {
 				continue
 			}
+			after = append(after, j)
+		}
+		// Simultaneous resets can have different first readings after a
+		// partial poll. Prefer the closest pair regardless of map order.
+		sort.Ints(after)
+		for _, j := range after {
+			needed := 0
+			for _, index := range []int{i, j} {
+				if !keep[index] {
+					needed++
+				}
+			}
+			if reserved[s.AuthIndex]+needed > max/2 {
+				continue
+			}
 			for _, index := range []int{i, j} {
 				if !keep[index] {
 					keep[index] = true
 					reserved[s.AuthIndex]++
 				}
 			}
-			if reserved[s.AuthIndex]+2 > max/2 {
+			if reserved[s.AuthIndex] >= max/2 {
 				break
 			}
 		}
@@ -828,6 +867,10 @@ func downsample(samples []Sample, max int) []Sample {
 
 // accounts lists supported subscription credentials, including disabled ones.
 func (r *Recorder) accounts() []Account {
+	return r.accountsAt(r.now())
+}
+
+func (r *Recorder) accountsAt(now time.Time) []Account {
 	out := []Account{}
 	auths := r.trackable(r.pluginProviders(context.Background(), false))
 	duplicates := r.mistralDuplicates(auths)
@@ -845,7 +888,7 @@ func (r *Recorder) accounts() []Account {
 		}
 		var renewalState string
 		if providerOf(auth) == "claude" {
-			renewalState = auth.RenewalStateAt(r.now())
+			renewalState = auth.RenewalStateAt(now)
 		}
 		out = append(out, Account{
 			RenewalState: renewalState,

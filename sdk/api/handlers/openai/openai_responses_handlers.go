@@ -829,34 +829,10 @@ func responsesSSENeedsLineBreak(pending, chunk []byte) bool {
 	}
 	for _, prefix := range [][]byte{[]byte("data:"), []byte("event:"), []byte("id:"), []byte("retry:"), []byte(":")} {
 		if bytes.HasPrefix(trimmed, prefix) {
-			return !responsesSSEDataEndsInsideJSONString(pending)
+			return !handlers.SSEDataEndsInsideJSONString(pending)
 		}
 	}
 	return false
-}
-
-func responsesSSEDataEndsInsideJSONString(chunk []byte) bool {
-	payload, found := responsesSSEDataPayload(chunk)
-	payload = bytes.TrimSpace(payload)
-	if !found || len(payload) == 0 || (payload[0] != '{' && payload[0] != '[' && payload[0] != '"') {
-		return false
-	}
-	inString := false
-	escaped := false
-	for _, b := range payload {
-		if escaped {
-			escaped = false
-			continue
-		}
-		if inString && b == '\\' {
-			escaped = true
-			continue
-		}
-		if b == '"' {
-			inString = !inString
-		}
-	}
-	return inString
 }
 
 // OpenAIResponsesAPIHandler contains the handlers for OpenAIResponses API endpoints.

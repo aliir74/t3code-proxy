@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -169,4 +170,28 @@ func truncateDiagnosticLogExcerpt(message string, sourceTruncated bool) string {
 		}
 	}
 	return output + "..."
+}
+
+// Drop the entire line when a credential is present. A single field may
+// contain multiple cookies, a quoted header or another encoded URL.
+var privateDiagnosticLine = regexp.MustCompile(`(?i)(?:authorization|cookie|token|password|passwd|secret|credential|signature|api[-_ ]?key|private[-_ ]?key|(?:^|[?&\s"'])(?:key|sig|session)|[?&](?:code|state))["'\\\s]*[:=]|\b(?:bearer|basic)\s+|\b(?:sk-|xai-|AIza|gh[pousr]_)[\w-]{6,}|\beyJ[\w-]+\.[\w-]+\.|-----BEGIN .*PRIVATE KEY-----`)
+
+var encodedLogByte = regexp.MustCompile(`%[a-fA-F0-9]{2}`)
+
+// RedactDiagnosticLine preserves line and cursor counts for management log exports.
+func RedactDiagnosticLine(line string) string {
+	probe := line
+	for depth := 0; ; depth++ {
+		if privateDiagnosticLine.MatchString(probe) || urlUserinfoLogPattern.MatchString(probe) {
+			return "[REDACTED]"
+		}
+		if !encodedLogByte.MatchString(probe) {
+			return line
+		}
+		decoded, errDecode := url.QueryUnescape(probe)
+		if errDecode != nil || depth >= 2 {
+			return "[REDACTED]"
+		}
+		probe = decoded
+	}
 }

@@ -144,7 +144,7 @@ export function useLogStream({ active, isFollowing, onFollow }: LogStreamOptions
         setError('');
         return;
       }
-      setError(getErrorMessage(err) || t('logs.load_error'));
+      setError(t('logs.load_error'));
       nextReadAtRef.current = Date.now() + retryDelayRef.current;
       retryDelayRef.current = Math.min(retryDelayRef.current * 2, 60000);
     } finally {
@@ -186,14 +186,10 @@ export function useLogStream({ active, isFollowing, onFollow }: LogStreamOptions
           resetLogPosition();
           setFileLoggingRequired(false);
           showNotification(t('logs.clear_success'), 'success');
-        } catch (err: unknown) {
+        } catch {
           if (!requests.logs.isCurrent(request)) return;
           clearFailed = true;
-          const message = getErrorMessage(err);
-          showNotification(
-            `${t('notification.delete_failed')}${message ? `: ${message}` : ''}`,
-            'error'
-          );
+          showNotification(t('notification.delete_failed'), 'error');
         } finally {
           if (requests.logs.isCurrent(request)) {
             setClearingLogs(false);

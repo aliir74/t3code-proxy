@@ -142,10 +142,10 @@ retain the corresponding business operation's fields.
 | `/routing/plan-weights` | GET | Read plan capacity weights. See [plan weights](#plan-weights). |
 | `/routing/model-definitions/<channel>` | GET | Get model definitions. |
 | `/models/discovered` | GET | List models accounts report that the catalog lacks. See [discovered models](#discovered-models). |
-| `/observability/logs` | GET, DELETE | Read or clear application logs. |
+| `/observability/logs` | GET, DELETE | Read or clear application logs. Sensitive lines appear as `[REDACTED]` and retain their cursor positions. |
 | `/observability/logs/errors` | GET | List error-log files. |
-| `/observability/logs/errors/<name>` | GET | Download an error-log file. |
-| `/observability/logs/requests/<id>` | GET | Get a request log. |
+| `/observability/logs/errors/<name>` | GET | Download a diagnostic summary of the failed request. |
+| `/observability/logs/requests/<id>` | GET | Download a request diagnostic summary. Both downloads include only timestamps, methods, transports and status codes. The original logs stay on the hub. |
 | `/observability/usage/api-keys` | GET | Get API-key usage. |
 | `/observability/usage/queue` | GET | Get queued usage events. |
 | `/quota-history` | GET | Read recorded quota samples (`since`/`until` in Unix ms). See [quota history](quota-history.md). |

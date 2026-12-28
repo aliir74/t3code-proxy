@@ -256,3 +256,21 @@ describe('calendar span', () => {
     expect(days.reduce((sum, day) => sum + day.durationMs, 0)).toBe(span.endMs - span.startMs);
   });
 });
+
+test('a short month does not change the reported billing day after a gap', () => {
+  for (const year of [2024, 2026]) {
+    const anchor = Date.UTC(year, 0, 31, 7);
+    const february = Date.UTC(year, 2, 0, 7);
+    expect(rollMonthly(anchor, february - 1)).toBe(february);
+    expect(rollMonthly(anchor, february)).toBe(Date.UTC(year, 2, 31, 7));
+  }
+  expect(rollMonthly(Infinity, NOW)).toBeNull();
+});
+
+test('next resets ignore elapsed deadlines and break simultaneous ties by lane', () => {
+  const lanes = [lane({ id: 'b' }), lane({ id: 'a' }), lane({ id: 'passed', resetsAt: NOW })];
+  for (const order of [lanes, [...lanes].reverse()]) {
+    expect(upcomingResets(order, NOW, 2).map((reset) => reset.lane.id)).toEqual(['a', 'b']);
+    expect(upcomingResets(order, NOW + 2 * DAY, 2)).toEqual([]);
+  }
+});

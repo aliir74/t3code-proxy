@@ -274,6 +274,9 @@ export function ResetsView(props: ResetsViewProps) {
                       </span>
                     </TableCell>
                     <TableCell alignRight className={styles.unspentCell}>
+                      <span className={`${styles.quiet} ${styles.mobileLabel}`} aria-hidden="true">
+                        {t('quota_resets.col_unspent')}
+                      </span>
                       {unspent === null ? (
                         <span className={styles.quiet}>—</span>
                       ) : (

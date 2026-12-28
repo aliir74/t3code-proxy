@@ -76,3 +76,35 @@
     transition: none;
   }
 }
+
+// Keep column headings available to assistive technology when rows stack.
+@mixin stacked-table($columns: minmax(0, 1fr)) {
+  display: block;
+
+  thead {
+    @include sr-only;
+  }
+
+  tbody {
+    display: block;
+  }
+
+  tbody tr {
+    display: grid;
+    grid-template-columns: $columns;
+    gap: var(--space-2);
+    padding: var(--space-3);
+
+    + tr {
+      border-top: 1px solid var(--border);
+    }
+
+    td {
+      width: auto;
+      max-width: none;
+      padding: 0;
+      border: 0;
+      white-space: normal;
+    }
+  }
+}

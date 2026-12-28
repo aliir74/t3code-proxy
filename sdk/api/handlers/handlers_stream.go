@@ -232,7 +232,7 @@ func (h *BaseAPIHandler) streamWithPluginExecutor(ctx context.Context, entryProt
 		chunkIndex := 0
 		var historyChunks [][]byte
 		for {
-			chunk, ok, canceled := nextStreamChunk(ctx, nil, nil, chunks)
+			chunk, ok, canceled := responseSSEValidator.next(ctx, nil, chunks)
 			if canceled {
 				completionOutcome = pluginapi.RequestCompletionCanceled
 				completionStatus = 0
@@ -736,7 +736,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 			}
 		}
 		for {
-			chunk, ok, canceled := nextStreamChunk(ctx, nil, &streamClosedBeforeRead, chunks)
+			chunk, ok, canceled := responseSSEValidator.next(ctx, &streamClosedBeforeRead, chunks)
 			if canceled {
 				completionOutcome = pluginapi.RequestCompletionCanceled
 				completionStatus = 0
@@ -801,6 +801,41 @@ type sseJSONValidationState struct {
 	prevEndsWithCR bool
 }
 
+// A valid prefix was forwarded before a malformed frame in the same read.
+// Finish must report that failure even if the upstream stays open indefinitely.
+func (s *sseJSONValidationState) next(ctx context.Context, closed *bool, chunks <-chan coreexecutor.StreamChunk) (coreexecutor.StreamChunk, bool, bool) {
+	if s != nil && s.pendingErr != nil {
+		return coreexecutor.StreamChunk{}, false, false
+	}
+	return nextStreamChunk(ctx, nil, closed, chunks)
+}
+
+// SSEDataEndsInsideJSONString keeps the validator and Responses framer from
+// interpreting a split string literal as a new SSE field.
+func SSEDataEndsInsideJSONString(chunk []byte) bool {
+	payload, found := sseJSONValidationDataPayload(chunk)
+	payload = bytes.TrimSpace(payload)
+	if !found || len(payload) == 0 || (payload[0] != '{' && payload[0] != '[' && payload[0] != '"') {
+		return false
+	}
+	inString := false
+	escaped := false
+	for _, b := range payload {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inString && b == '\\' {
+			escaped = true
+			continue
+		}
+		if b == '"' {
+			inString = !inString
+		}
+	}
+	return inString
+}
+
 func (s *sseJSONValidationState) AddChunk(chunk []byte) ([]byte, error) {
 	if s.pendingErr != nil {
 		errPending := s.pendingErr
@@ -825,7 +860,7 @@ func (s *sseJSONValidationState) AddChunk(chunk []byte) ([]byte, error) {
 	s.prevEndsWithCR = endsWithCR
 	if len(s.pending) > 0 && !bytes.HasSuffix(s.pending, []byte("\n")) && !bytes.HasPrefix(chunk, []byte("\n")) {
 		first := bytes.TrimSpace(bytes.SplitN(chunk, []byte("\n"), 2)[0])
-		if bytes.HasPrefix(first, []byte("data:")) || bytes.HasPrefix(first, []byte("event:")) {
+		if (bytes.HasPrefix(first, []byte("data:")) || bytes.HasPrefix(first, []byte("event:"))) && !SSEDataEndsInsideJSONString(s.pending) {
 			s.pending = append(s.pending, '\n')
 		}
 	}
@@ -854,6 +889,12 @@ func (s *sseJSONValidationState) AddChunk(chunk []byte) ([]byte, error) {
 
 	if len(bytes.TrimSpace(s.pending)) == 0 {
 		s.pending = s.pending[:0]
+		return output, nil
+	}
+	// A read can end anywhere in the field name or before its first
+	// value byte. Keep that prefix so the next read is still validated.
+	last := bytes.TrimSpace(s.pending[bytes.LastIndexByte(s.pending, '\n')+1:])
+	if len(last) != 0 && bytes.HasPrefix([]byte("data:"), last) {
 		return output, nil
 	}
 	payload, found := sseJSONValidationDataPayload(s.pending)

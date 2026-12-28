@@ -1387,3 +1387,62 @@ func TestKeepAliveBootstrapContainsProviderPanic(t *testing.T) {
 		t.Error("error channel remained open")
 	}
 }
+
+func TestResponsesSSEPartialDataNeverCommitsInvalidJSON(t *testing.T) {
+	for split := 1; split <= len("data: "); split++ {
+		var state sseJSONValidationState
+		frame := "data: {\"delta\":"
+		for _, part := range []string{frame[:split], frame[split:]} {
+			got, errAdd := state.AddChunk([]byte(part))
+			if errAdd != nil || len(got) != 0 {
+				t.Fatalf("split %d committed a partial frame", split)
+			}
+		}
+		if state.Finish() == nil {
+			t.Fatalf("split %d accepted a truncated stream", split)
+		}
+	}
+}
+
+func TestResponsesSSESplitInsideJSONString(t *testing.T) {
+	frame := `data: {"delta":"a \"data: inside event: text"}` + "\n\n"
+	for split := 1; split < len(frame); split++ {
+		var state sseJSONValidationState
+		var got []byte
+		for _, part := range []string{frame[:split], frame[split:]} {
+			out, errAdd := state.AddChunk([]byte(part))
+			if errAdd != nil {
+				t.Fatalf("split %d: %v", split, errAdd)
+			}
+			got = append(got, out...)
+		}
+		if errFinish := state.Finish(); errFinish != nil || strings.TrimSpace(string(got)) != strings.TrimSpace(frame) {
+			t.Fatalf("split %d changed valid JSON: %v", split, errFinish)
+		}
+	}
+}
+
+func TestResponsesSSEInvalidTailDoesNotWaitOrReplay(t *testing.T) {
+	const valid = "data: {\"delta\":\"first\"}\n\n"
+	chunks := make(chan coreexecutor.StreamChunk, 1)
+	defer close(chunks)
+	chunks <- coreexecutor.StreamChunk{Payload: []byte(valid + "data: {broken\n\n")}
+	executor := &bootstrapStreamExecutor{stream: func(context.Context, int) (*coreexecutor.StreamResult, error) {
+		return &coreexecutor.StreamResult{Chunks: chunks}, nil
+	}}
+	handler, _ := registerBootstrapExecutor(t, executor)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	data, _, errs := handler.ExecuteStreamWithAuthManager(ctx, "openai-response", "bootstrap-model", []byte(`{"model":"bootstrap-model"}`), "")
+	if string(<-data) != valid {
+		t.Fatal("lost the valid prefix")
+	}
+	select {
+	case msg := <-errs:
+		if msg == nil || msg.StatusCode != http.StatusBadGateway || executor.Calls() != 1 {
+			t.Fatal("expected one attempt and a terminal 502")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("validation failure waited for another upstream read")
+	}
+}
