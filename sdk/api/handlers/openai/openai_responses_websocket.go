@@ -433,6 +433,12 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	// Apply the policy before routing so plugin callbacks inherit it as well.
 	socketCtx, cancelSocket := context.WithCancelCause(logging.WithDeferredAPIRequestCaptureDisabled(c.Request.Context()))
 	defer cancelSocket(nil)
+	draining := h.sockets.register(conn, cancelSocket)
+	if draining == nil {
+		_ = conn.Close()
+		return
+	}
+	defer h.sockets.remove(conn)
 	c.Request = c.Request.WithContext(socketCtx)
 	upgradeRequest := c.Request.Clone(socketCtx)
 	// Start Ping at upgrade, before opening an upstream stream can block.
@@ -618,14 +624,20 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		pinnedAuthID = ""
 	}
 
+	closeForShutdown := func() {
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutdown"), time.Time{})
+	}
 	for {
 		var msgType int
 		var payload []byte
 		var msgEpoch uint64
 		var errReadMessage error
 		messages := input
+		stopTurns := draining
 		isHTTPRetry := httpRetry != nil
 		if isHTTPRetry {
+			// This fallback belongs to the already admitted turn.
+			stopTurns = nil
 			retry := make(chan cliproxyexecutor.WebsocketInput, 1)
 			retry <- *httpRetry
 			messages, httpRetry = retry, nil
@@ -634,7 +646,17 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		}
 		codexHTTPOnly = time.Now().Before(codexHTTPUntil)
 		select {
+		case <-stopTurns:
+			closeForShutdown()
+			return
 		case message, ok := <-messages:
+			// A queued turn and shutdown may both be ready.
+			select {
+			case <-stopTurns:
+				closeForShutdown()
+				return
+			default:
+			}
 			if !ok {
 				errReadMessage = context.Cause(socketCtx)
 			} else {

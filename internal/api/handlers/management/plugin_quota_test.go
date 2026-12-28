@@ -1207,7 +1207,8 @@ func TestFetchCredentialQuota_MixedValidAndInvalidBuckets(t *testing.T) {
 		// Mixed valid bucket and invalid bucket without remaining fraction
 		_, _ = w.Write([]byte(`{"groups":[{"displayName":"Limits","buckets":[
 			{"window":"daily","remainingFraction":0.8,"description":"valid"},
-			{"window":"weekly","description":"missing fraction"}
+			{"window":"weekly","description":"missing fraction"},
+			null,{"remainingFraction":"invalid"},{"remainingFraction":101}
 		]}]}`))
 	}))
 	defer upstream.Close()
@@ -1298,5 +1299,28 @@ func TestFetchCredentialQuota_MissingTokenDoesNotHitUpstream(t *testing.T) {
 	// Upstream must NEVER be contacted
 	if upstreamHit {
 		t.Fatal("upstream server must NOT be contacted when template requires token but token is missing")
+	}
+}
+
+func TestMappedQuotaBoundsAmountsAndPreservesZero(t *testing.T) {
+	body := []byte(`{"items":[{"left":0,"total":25},{"left":-1,"total":25},{"left":1,"total":0},{"left":1e300,"total":1e-300},{"remaining_fraction":"70%"}]}`)
+	response, err := mapProbeResponse(body, map[string]any{"groups": []any{map[string]any{
+		"buckets_path": "items", "remaining_amount_key": "left", "total_amount_key": "total",
+	}}})
+	if err != nil || len(response.Groups) != 1 {
+		t.Fatalf("mapping failed: %v", err)
+	}
+	buckets := response.Groups[0].Buckets
+	want := []float64{0, 0, 1, 0.7}
+	if len(buckets) != len(want) {
+		t.Fatalf("unexpected buckets: %+v", buckets)
+	}
+	for i, value := range want {
+		if buckets[i].RemainingFraction != value {
+			t.Errorf("bucket %d = %v, want %v", i, buckets[i].RemainingFraction, value)
+		}
+	}
+	if _, errMarshal := json.Marshal(response); errMarshal != nil {
+		t.Fatal(errMarshal)
 	}
 }

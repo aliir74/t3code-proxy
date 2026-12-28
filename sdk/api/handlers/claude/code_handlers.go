@@ -24,6 +24,7 @@ import (
 	claudemodels "github.com/rune-oai/t3code-proxy/internal/client/claude/models"
 	"github.com/rune-oai/t3code-proxy/internal/clienterror"
 	. "github.com/rune-oai/t3code-proxy/internal/constant"
+	"github.com/rune-oai/t3code-proxy/internal/httpwire"
 	"github.com/rune-oai/t3code-proxy/internal/interfaces"
 	"github.com/rune-oai/t3code-proxy/internal/registry"
 	"github.com/rune-oai/t3code-proxy/internal/runtime/executor/helps"
@@ -270,9 +271,7 @@ func (h *ClaudeCodeAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON [
 	}
 	writeKeepAlive := func() bool {
 		commitSSE()
-		_, _ = c.Writer.Write([]byte(": keep-alive\n\n"))
-		flusher.Flush()
-		return true
+		return handlers.WriteStreamHeartbeat(c.Writer)
 	}
 	keepAliveC, stopKeepAlive := handlers.NewPreFirstTokenKeepAliveTicker(h.CurrentConfig())
 	defer stopKeepAlive()
@@ -352,14 +351,20 @@ func (h *ClaudeCodeAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON [
 			}
 			if len(chunk) > 0 {
 				_, _ = c.Writer.Write(chunk)
-				flusher.Flush()
+				if errFlush := httpwire.FlushResponse(c.Writer); errFlush != nil {
+					cliCancel(errFlush)
+					return
+				}
 			}
 
 			// Continue streaming the rest
 			h.forwardClaudeStreamWithState(c, flusher, func(err error) { cliCancel(err) }, dataChan, errChan, &streamState)
 			return
 		case <-keepAliveC:
-			writeKeepAlive()
+			if !writeKeepAlive() {
+				cliCancel(context.Canceled)
+				return
+			}
 		}
 	}
 }
@@ -503,6 +508,12 @@ func (h *ClaudeCodeAPIHandler) forwardClaudeStreamWithState(c *gin.Context, flus
 		state = &claudeSSEStreamState{trailingNewlines: 2}
 	}
 	h.ForwardStream(c, flusher, cancel, data, errs, handlers.StreamForwardOptions{
+		WriteKeepAlive: func() {
+			// A provider chunk can end mid-line or between fields of one event.
+			if state.trailingNewlines == 2 {
+				_, _ = c.Writer.Write([]byte(": keep-alive\n\n"))
+			}
+		},
 		WriteChunk: func(chunk []byte) {
 			if len(chunk) == 0 {
 				return

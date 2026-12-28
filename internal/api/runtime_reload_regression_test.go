@@ -42,3 +42,48 @@ func TestHandlerRuntimeReloadConcurrentWithModelLists(t *testing.T) {
 	close(start)
 	wg.Wait()
 }
+
+func TestManagementReloadWhileServing(t *testing.T) {
+	t.Setenv("MANAGEMENT_PASSWORD", "")
+	cfg := &config.Config{}
+	s := newTestServerWithConfig(t, cfg)
+	defer func() { _ = s.Stop(t.Context()) }()
+	read := func() int {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v8/management/quota-history", nil)
+		req.RemoteAddr = "127.0.0.1:1234"
+		s.engine.ServeHTTP(w, req)
+		return w.Code
+	}
+	if got := read(); got != http.StatusNotFound {
+		t.Fatalf("disabled status = %d", got)
+	}
+	before := len(s.engine.Routes())
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		for range 100 {
+			got := read()
+			if got != http.StatusNotFound && got != http.StatusUnauthorized && got != http.StatusForbidden {
+				t.Errorf("unexpected unauthenticated status %d", got)
+				return
+			}
+		}
+	})
+	close(start)
+	cfg.RemoteManagement.SecretKey = "synthetic-test-secret"
+	s.UpdateClients(cfg)
+	wg.Wait()
+	if got := read(); got != http.StatusUnauthorized && got != http.StatusForbidden {
+		t.Fatalf("enabled status = %d", got)
+	}
+	cfg.RemoteManagement.SecretKey = ""
+	s.UpdateClients(cfg)
+	if got := read(); got != http.StatusNotFound {
+		t.Fatalf("disabled again status = %d", got)
+	}
+	if after := len(s.engine.Routes()); before != after {
+		t.Fatalf("route count changed during reload: %d -> %d", before, after)
+	}
+}

@@ -61,6 +61,7 @@ type Server struct {
 
 	// handlers contains the API handlers for processing requests.
 	handlers         *handlers.BaseAPIHandler
+	responsesHandler *openai.OpenAIResponsesAPIHandler
 	codexLiveHandler *codexlive.Handler
 	museCodeHandler  *musecode.Handler
 	tunnelHub        *wstunnel.Hub
@@ -287,14 +288,12 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		optionState.routerConfigurator(engine, s.handlers, cfg)
 	}
 
-	// Register management routes when configuration or environment secrets are available,
-	// or when a local management password is provided (e.g. TUI mode).
+	// Gin's route tree must be immutable once requests start. The availability
+	// middleware gates the pre-registered routes across credential reloads.
 	hasManagementSecret := cfg.RemoteManagement.SecretKey != "" || envManagementSecret || s.localPassword != ""
 	s.managementRoutesEnabled.Store(hasManagementSecret)
 	redisqueue.SetEnabled(hasManagementSecret || (cfg != nil && cfg.Home.Enabled))
-	if hasManagementSecret {
-		s.registerManagementRoutes()
-	}
+	s.registerManagementRoutes()
 	s.refreshPluginManagementRoutes()
 	engine.NoRoute(s.pluginManagementNoRoute)
 
@@ -495,6 +494,10 @@ func (s *Server) Stop(ctx context.Context) error {
 		if cfg := s.getConfig(); cfg != nil {
 			drainTimeout = cfg.ShutdownTimeoutSeconds
 		}
+		var socketsDone <-chan struct{}
+		if s.responsesHandler != nil {
+			socketsDone = s.responsesHandler.DrainWebsockets()
+		}
 		if drainTimeout > 0 {
 			// Bound the drain by the configured timeout even when the caller's
 			// context is more generous: shutdown must never hang longer than the
@@ -506,6 +509,15 @@ func (s *Server) Stop(ctx context.Context) error {
 			if errShutdown != nil && !errors.Is(errShutdown, context.DeadlineExceeded) && !errors.Is(errShutdown, context.Canceled) {
 				errCloseServer = errShutdown
 			}
+			if socketsDone != nil {
+				select {
+				case <-socketsDone:
+				case <-drainCtx.Done():
+				}
+			}
+		}
+		if s.responsesHandler != nil {
+			s.responsesHandler.CloseWebsockets()
 		}
 		// Always force-close afterwards: this terminates anything that outlived
 		// the drain budget and is a no-op when Shutdown already returned cleanly.

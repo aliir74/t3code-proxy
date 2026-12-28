@@ -242,3 +242,30 @@ func TestForwardStreamStopsBeforeQueuedDataAfterDisconnect(t *testing.T) {
 		t.Fatalf("cancel = %v, body = %q", cause, rec.Body.String())
 	}
 }
+
+type disconnectedStreamWriter struct{ *httptest.ResponseRecorder }
+
+var errDisconnected = errors.New("stream disconnected")
+
+func (*disconnectedStreamWriter) FlushError() error { return errDisconnected }
+
+func TestForwardStreamStopsAtFailedTransportFlush(t *testing.T) {
+	w := &disconnectedStreamWriter{httptest.NewRecorder()}
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	data := make(chan []byte, 2)
+	data <- []byte("first")
+	data <- []byte("second")
+	close(data)
+	var canceled error
+	(&BaseAPIHandler{}).ForwardStream(c, c.Writer, func(err error) { canceled = err }, data, nil, StreamForwardOptions{
+		WriteChunk: func(chunk []byte) { _, _ = c.Writer.Write(chunk) },
+		WriteDone:  func() { t.Error("sent completion after failed flush") },
+	})
+	if !errors.Is(canceled, errDisconnected) || w.Body.String() != "first" {
+		t.Fatalf("cancel=%v body=%q", canceled, w.Body.String())
+	}
+	if WriteStreamHeartbeat(c.Writer) {
+		t.Fatal("heartbeat ignored transport failure")
+	}
+}

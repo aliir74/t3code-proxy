@@ -36,6 +36,7 @@ import { Select } from '@/components/ui/Select';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { StableLabel } from '@/components/ui/StableLabel';
 import { useNow } from '@/hooks/useNow';
+import { hubNow } from '@/utils/time/sharedClock';
 import { useAuthStore, useNotificationStore, useQuotaStore, useThemeStore } from '@/stores';
 import type { AuthFileItem, ResolvedTheme } from '@/types';
 import { quotaReadKey } from '@/stores/useQuotaStore';
@@ -799,9 +800,9 @@ export function QuotaPage() {
     (row: Pick<PoolAccountRow, 'authIndex' | 'label' | 'disabled'>) => {
       const entry = entries.find((candidate) => historyAuthIndex(candidate.file) === row.authIndex);
       const listing = bankedResets.byAccount[row.authIndex];
-      const resets = validResets(listing?.resets, Date.now());
+      const resets = validResets(listing?.resets, hubNow());
       if (!entry || row.disabled) return;
-      if (entry.type === 'claude' && hasUnansweredClaim(entry.file, Date.now())) {
+      if (entry.type === 'claude' && hasUnansweredClaim(entry.file)) {
         setResetTarget({ entry, label: row.label, resets, claude: listing?.claude ?? NOT_LISTED });
         return;
       }
@@ -814,7 +815,7 @@ export function QuotaPage() {
   // Read on every render: a claim that ends always reloads the listings, which renders this page.
   const unansweredResets = new Set(
     entries
-      .filter(({ type, file }) => type === 'claude' && hasUnansweredClaim(file, now))
+      .filter(({ type, file }) => type === 'claude' && hasUnansweredClaim(file))
       .map(({ file }) => historyAuthIndex(file))
   );
 

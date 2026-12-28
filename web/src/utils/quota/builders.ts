@@ -17,6 +17,7 @@ import type {
   XaiBillingSummary,
   XaiProductUsageSummary,
 } from '@/types';
+import { isRecord } from '@/utils/helpers';
 import { normalizeNumberValue, normalizeQuotaFraction, normalizeStringValue } from './parsers';
 import { parseOffsetSecondsToMs, resolveResetMs } from './resetInstants';
 
@@ -76,7 +77,7 @@ function antigravityPeriodHours(window: string | undefined): number | null {
 export function buildAntigravityQuotaGroups(
   payload: AntigravityQuotaSummaryPayload
 ): AntigravityQuotaGroup[] {
-  const groups = Array.isArray(payload.groups) ? payload.groups : [];
+  const groups = Array.isArray(payload?.groups) ? payload.groups.filter(isRecord) : [];
 
   return groups
     .map((group, groupIndex): AntigravityQuotaGroup | null => {
@@ -84,7 +85,7 @@ export function buildAntigravityQuotaGroups(
         normalizeStringValue(group.displayName ?? group.display_name) ??
         `Quota Group ${groupIndex + 1}`;
       const groupId = toStableId(label, `quota-group-${groupIndex + 1}`);
-      const buckets = Array.isArray(group.buckets) ? group.buckets : [];
+      const buckets = Array.isArray(group.buckets) ? group.buckets.filter(isRecord) : [];
       const parsedBuckets = buckets
         .map((bucket, bucketIndex): AntigravityQuotaBucket | null => {
           const remainingFraction = normalizeQuotaFraction(
@@ -467,12 +468,11 @@ export function resolveXaiSubscriptionPlan(
   const label = normalizeStringValue(display) ?? normalizeStringValue(tier);
   if (!label) return null;
   const key = `${display ?? ''} ${tier ?? ''}`.toLowerCase().replace(/[^a-z0-9]+/g, '');
-  const planTier =
-    key.includes('heavy')
-      ? 'elite'
-      : key.includes('supergrok') || key.includes('premium')
-        ? 'premium'
-        : 'standard';
+  const planTier = key.includes('heavy')
+    ? 'elite'
+    : key.includes('supergrok') || key.includes('premium')
+      ? 'premium'
+      : 'standard';
   return { label, tier: planTier };
 }
 

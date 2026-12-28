@@ -10,6 +10,7 @@ import type {
 import { apiClient } from '@/services/api/client';
 import { pluginsApi } from '@/services/api/plugins';
 import { normalizeAuthIndex } from '@/utils/authIndex';
+import { isRecord } from '@/utils/helpers';
 import { buildAntigravityQuotaGroups, isDisabledAuthFile, isPluginQuotaFile } from '@/utils/quota';
 import type { QuotaProviderData } from '../types';
 
@@ -28,7 +29,7 @@ export const normalizePluginQuotaSummary = (
   summary: PluginQuotaPayload['summary']
 ): PluginQuotaMetric[] => {
   if (!Array.isArray(summary)) return [];
-  return summary.flatMap((metric) => {
+  return summary.filter(isRecord).flatMap((metric) => {
     const key = typeof metric.key === 'string' ? metric.key.trim() : '';
     const label = typeof metric.label === 'string' ? metric.label.trim() : '';
     if (!key || !label || typeof metric.value !== 'number' || !Number.isFinite(metric.value))
@@ -138,8 +139,8 @@ export const fetchPluginQuota = async (
   );
   return {
     groups: buildAntigravityQuotaGroups(payload),
-    subscription: normalizeSubscription(payload.subscription),
-    summary: normalizePluginQuotaSummary(payload.summary),
+    subscription: normalizeSubscription(payload?.subscription),
+    summary: normalizePluginQuotaSummary(payload?.summary),
   };
 };
 

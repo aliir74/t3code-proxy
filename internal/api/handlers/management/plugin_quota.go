@@ -13,6 +13,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	"github.com/rune-oai/t3code-proxy/internal/clienterror"
+	"github.com/rune-oai/t3code-proxy/internal/quotahistory"
 	"github.com/rune-oai/t3code-proxy/internal/util"
 	coreauth "github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
 	"github.com/rune-oai/t3code-proxy/sdk/pluginapi"
@@ -493,7 +494,7 @@ func (h *Handler) executeQuotaProbe(c *gin.Context, auth *coreauth.Auth, probe m
 	var rawQuota map[string]json.RawMessage
 	if errRaw := json.Unmarshal(respBytes, &rawQuota); errRaw == nil {
 		for key := range rawQuota {
-			if strings.EqualFold(key, "summary") {
+			if strings.EqualFold(key, "summary") || strings.EqualFold(key, "groups") {
 				delete(rawQuota, key) // Optional plugin data must not invalidate core quota fields.
 			}
 		}
@@ -501,43 +502,9 @@ func (h *Handler) executeQuotaProbe(c *gin.Context, auth *coreauth.Auth, probe m
 			var quotaResp pluginapi.QuotaFetchResponse
 			if errJSON := json.Unmarshal(coreQuotaJSON, &quotaResp); errJSON == nil {
 				hasPlan := quotaResp.Subscription != nil && strings.TrimSpace(quotaResp.Subscription.Plan) != ""
-				// Filter groups to retain only buckets with an actual valid numeric remaining fraction in raw JSON
-				filteredGroups := make([]pluginapi.QuotaGroup, 0, len(quotaResp.Groups))
-				groupsRes := ojson.GetBytesNoCopy(respBytes, "groups")
-				if groupsRes.IsArray() {
-					for gIdx, grp := range groupsRes.Array() {
-						if gIdx >= len(quotaResp.Groups) {
-							break
-						}
-						bucketsRes := grp.Get("buckets")
-						if !bucketsRes.IsArray() {
-							continue
-						}
-						origGroup := quotaResp.Groups[gIdx]
-						validBuckets := make([]pluginapi.QuotaBucket, 0, len(origGroup.Buckets))
-						for bIdx, bkt := range bucketsRes.Array() {
-							if bIdx >= len(origGroup.Buckets) {
-								break
-							}
-							remFrac := bkt.Get("remainingFraction")
-							if !remFrac.Exists() {
-								remFrac = bkt.Get("remaining_fraction")
-							}
-							if fracVal, okNum := parseNumericFraction(remFrac); okNum {
-								bucket := origGroup.Buckets[bIdx]
-								bucket.RemainingFraction = fracVal
-								validBuckets = append(validBuckets, bucket)
-							}
-						}
-						if len(validBuckets) > 0 {
-							origGroup.Buckets = validBuckets
-							filteredGroups = append(filteredGroups, origGroup)
-						}
-					}
-				}
-				quotaResp.Groups = filteredGroups
+				quotaResp.Groups = probeQuotaGroups(ojson.GetBytesNoCopy(respBytes, "groups"))
 				quotaResp.Summary = filterUsableQuotaSummary(respBytes)
-				hasValidBuckets := len(filteredGroups) > 0
+				hasValidBuckets := len(quotaResp.Groups) > 0
 				hasValidSummary := len(quotaResp.Summary) > 0
 				if hasPlan || hasValidBuckets || hasValidSummary {
 					if quotaResp.ServerTimeOffsetMs == 0 {
@@ -550,6 +517,41 @@ func (h *Handler) executeQuotaProbe(c *gin.Context, auth *coreauth.Auth, probe m
 	}
 
 	return pluginapi.QuotaFetchResponse{}, true, fmt.Errorf("upstream probe response does not match normalized quota shape or declared mapping")
+}
+
+// Decode buckets independently. One bad counter must not discard valid
+// siblings or turn a missing remainingFraction into a zero balance.
+func probeQuotaGroups(groups ojson.Result) []pluginapi.QuotaGroup {
+	var out []pluginapi.QuotaGroup
+	text := func(obj ojson.Result, keys ...string) string {
+		for _, key := range keys {
+			if v := obj.Get(key); v.Type == ojson.String && v.String() != "" {
+				return strings.Clone(v.String())
+			}
+		}
+		return ""
+	}
+	for _, raw := range groups.Array() {
+		group := pluginapi.QuotaGroup{DisplayName: text(raw, "displayName", "display_name")}
+		for _, bucket := range raw.Get("buckets").Array() {
+			value := bucket.Get("remainingFraction")
+			if !value.Exists() || value.Type == ojson.Null {
+				value = bucket.Get("remaining_fraction")
+			}
+			remaining, ok := quotahistory.RemainingFraction(value)
+			if !ok {
+				continue
+			}
+			group.Buckets = append(group.Buckets, pluginapi.QuotaBucket{
+				Window: text(bucket, "window"), RemainingFraction: remaining,
+				Description: text(bucket, "description"), ResetTime: text(bucket, "resetTime", "reset_time"),
+			})
+		}
+		if len(group.Buckets) > 0 {
+			out = append(out, group)
+		}
+	}
+	return out
 }
 
 func filterUsableQuotaSummary(raw []byte) []pluginapi.QuotaMetric {
@@ -723,7 +725,7 @@ func mapProbeResponse(respBytes []byte, mapping map[string]any) (pluginapi.Quota
 						var hasFraction bool
 						var frac float64
 						if remFracKey != "" {
-							if val, ok := parseNumericFraction(item.Get(remFracKey)); ok {
+							if val, ok := quotahistory.RemainingFraction(item.Get(remFracKey)); ok {
 								frac = val
 								hasFraction = true
 							}
@@ -732,7 +734,7 @@ func mapProbeResponse(respBytes []byte, mapping map[string]any) (pluginapi.Quota
 							remVal, okRem := parseNumericFraction(item.Get(remAmtKey))
 							totVal, okTot := parseNumericFraction(item.Get(totAmtKey))
 							if okRem && okTot && totVal > 0 {
-								frac = remVal / totVal
+								frac = min(1, max(0, remVal/totVal))
 								hasFraction = true
 							}
 						}
@@ -759,7 +761,7 @@ func mapProbeResponse(respBytes []byte, mapping map[string]any) (pluginapi.Quota
 					var hasFraction bool
 					var frac float64
 					if rf, ok := bm["remaining_fraction"].(string); ok && rf != "" {
-						if val, okNum := parseNumericFraction(ojson.GetBytesNoCopy(respBytes, rf)); okNum {
+						if val, okNum := quotahistory.RemainingFraction(ojson.GetBytesNoCopy(respBytes, rf)); okNum {
 							frac = val
 							hasFraction = true
 						}
@@ -770,7 +772,7 @@ func mapProbeResponse(respBytes []byte, mapping map[string]any) (pluginapi.Quota
 								remVal, okRemNum := parseNumericFraction(ojson.GetBytesNoCopy(respBytes, rem))
 								totVal, okTotNum := parseNumericFraction(ojson.GetBytesNoCopy(respBytes, tot))
 								if okRemNum && okTotNum && totVal > 0 {
-									frac = remVal / totVal
+									frac = min(1, max(0, remVal/totVal))
 									hasFraction = true
 								}
 							}

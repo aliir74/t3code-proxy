@@ -67,6 +67,43 @@ describe('generic plugin quota', () => {
     resetPluginQuotaRouteCache();
   });
 
+  test('reads every spelling of a remaining share and skips broken entries', () => {
+    const shares = [0, 0.25, 1, '1%', 70, '70%', -1, '-5%', 101, '%', '', null, true];
+    const groups = buildAntigravityQuotaGroups({
+      groups: [
+        null,
+        'x',
+        { displayName: 'Empty', buckets: null },
+        {
+          displayName: 'Shares',
+          buckets: [
+            null,
+            7,
+            ...shares.map((remainingFraction, i) => ({ bucketId: `b${i}`, remainingFraction })),
+          ],
+        },
+      ],
+    } as never);
+    expect(groups).toHaveLength(1);
+    expect(
+      Object.fromEntries(
+        groups[0].buckets.map(({ id, remainingFraction }) => [id, remainingFraction])
+      )
+    ).toEqual({ b0: 0, b1: 0.25, b2: 1, b3: 0.01, b4: 0.7, b5: 0.7, b6: 0, b7: 0 });
+  });
+
+  test('an empty or malformed answer shows an account without quota', async () => {
+    const post = spyOn(apiClient, 'post');
+    const file = { name: 'k.json', authIndex: 'a', quotaPluginId: 'kiro-quota' } as never;
+    for (const payload of [null, '', [], { groups: {}, summary: [null, 3], subscription: 'x' }]) {
+      post.mockResolvedValue(payload);
+      const data = await fetchPluginQuota(file, i18n.t);
+      expect(data.groups).toEqual([]);
+      expect(data.summary).toEqual([]);
+    }
+    post.mockRestore();
+  });
+
   test('keeps built-in quota cards when a plugin also advertises quota', () => {
     const builtIns = QUOTA_TAB_ORDER.filter((type) => type !== 'plugin');
     expect([...BUILT_IN_QUOTA_PROVIDERS].sort()).toEqual([...builtIns].sort());

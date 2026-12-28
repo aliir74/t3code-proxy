@@ -255,3 +255,49 @@ func TestServerStop_ShutdownTimeoutZeroKeepsImmediateClose(t *testing.T) {
 		t.Fatal("timed out waiting for in-flight request to be interrupted")
 	}
 }
+
+func TestShutdownFlushesCompleteSSEEvent(t *testing.T) {
+	s := newTestServerWithConfig(t, &config.Config{ShutdownTimeoutSeconds: 5})
+	stopping := make(chan struct{})
+	s.server.RegisterOnShutdown(func() { close(stopping) })
+	const first = "event: delta\ndata: {\"value\":"
+	const last = "42}\n\ndata: [DONE]\n\n"
+	s.engine.GET("/test-drain", func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream")
+		_, _ = c.Writer.WriteString(first)
+		c.Writer.Flush()
+		select {
+		case <-stopping:
+			_, _ = c.Writer.WriteString(last)
+			c.Writer.Flush()
+		case <-c.Request.Context().Done():
+		}
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = s.server.Serve(ln) }()
+	defer func() { _ = s.server.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ln.Addr().String()+"/test-drain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if errClose := resp.Body.Close(); errClose != nil {
+			t.Error(errClose)
+		}
+	}()
+	if errStop := s.Stop(ctx); errStop != nil {
+		t.Fatal(errStop)
+	}
+	if body, errRead := io.ReadAll(resp.Body); errRead != nil || string(body) != first+last {
+		t.Fatalf("shutdown split SSE event: %q, %v", body, errRead)
+	}
+}

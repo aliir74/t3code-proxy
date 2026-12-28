@@ -251,7 +251,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 }
 
-// Shutdown stops background workers and immediately closes the HTTP server.
+// Shutdown stops background workers and honors the API server drain budget.
 // It ensures all resources are properly cleaned up and connections are closed.
 // The shutdown is idempotent and can be called multiple times safely.
 //
@@ -355,6 +355,16 @@ func (s *Service) Shutdown(ctx context.Context) error {
 				shutdownErr = errors.Join(shutdownErr, err)
 			}
 		}
+		// In-flight streams may still need their upstream relay during the drain.
+		if s.server != nil {
+			if errStop := s.server.Stop(ctx); errStop != nil {
+				log.Errorf("error stopping API server: %v", errStop)
+				if shutdownErr == nil {
+					shutdownErr = errStop
+				}
+			}
+		}
+
 		if s.wsGateway != nil {
 			if err := s.wsGateway.Stop(ctx); err != nil {
 				log.Errorf("failed to stop websocket gateway: %v", err)
@@ -379,17 +389,6 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			log.Errorf("failed to stop discovery advertiser: %v", errShutdownDiscovery)
 			if shutdownErr == nil {
 				shutdownErr = errShutdownDiscovery
-			}
-		}
-
-		// no legacy clients to persist
-
-		if s.server != nil {
-			if errStop := s.server.Stop(ctx); errStop != nil {
-				log.Errorf("error stopping API server: %v", errStop)
-				if shutdownErr == nil {
-					shutdownErr = errStop
-				}
 			}
 		}
 

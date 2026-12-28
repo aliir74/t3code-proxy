@@ -20,6 +20,7 @@ import (
 	codexmodels "github.com/rune-oai/t3code-proxy/internal/client/codex/models"
 	"github.com/rune-oai/t3code-proxy/internal/clienterror"
 	. "github.com/rune-oai/t3code-proxy/internal/constant"
+	"github.com/rune-oai/t3code-proxy/internal/httpwire"
 	"github.com/rune-oai/t3code-proxy/internal/interfaces"
 	"github.com/rune-oai/t3code-proxy/internal/registry"
 	responsesconverter "github.com/rune-oai/t3code-proxy/internal/translator/openai/openai/responses"
@@ -500,9 +501,7 @@ func (h *OpenAIAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON []byt
 	}
 	writeKeepAlive := func() bool {
 		commitSSE()
-		_, _ = c.Writer.Write([]byte(": keep-alive\n\n"))
-		flusher.Flush()
-		return true
+		return handlers.WriteStreamHeartbeat(c.Writer)
 	}
 	keepAliveC, stopKeepAlive := handlers.NewPreFirstTokenKeepAliveTicker(h.CurrentConfig())
 	defer stopKeepAlive()
@@ -565,7 +564,10 @@ func (h *OpenAIAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON []byt
 				// Stream closed without data? Send DONE or just headers.
 				commitSSE()
 				_, _ = fmt.Fprintf(c.Writer, "data: [DONE]\n\n")
-				flusher.Flush()
+				if errFlush := httpwire.FlushResponse(c.Writer); errFlush != nil {
+					cliCancel(errFlush)
+					return
+				}
 				cliCancel(nil)
 				return
 			}
@@ -580,7 +582,10 @@ func (h *OpenAIAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON []byt
 			}
 			initialHasFinishReason := termErr != nil || chunkHasFinishReason(chunk)
 			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", string(chunk))
-			flusher.Flush()
+			if errFlush := httpwire.FlushResponse(c.Writer); errFlush != nil {
+				cliCancel(errFlush)
+				return
+			}
 			if termErr != nil {
 				cliCancel(termErr.Error)
 				return
@@ -590,7 +595,10 @@ func (h *OpenAIAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON []byt
 			h.handleStreamResult(c, flusher, func(err error) { cliCancel(err) }, dataChan, errChan, initialHasFinishReason)
 			return
 		case <-keepAliveC:
-			writeKeepAlive()
+			if !writeKeepAlive() {
+				cliCancel(context.Canceled)
+				return
+			}
 		}
 	}
 }
@@ -667,9 +675,7 @@ func (h *OpenAIAPIHandler) handleCompletionsStreamingResponse(c *gin.Context, ra
 	}
 	writeKeepAlive := func() bool {
 		commitSSE()
-		_, _ = c.Writer.Write([]byte(": keep-alive\n\n"))
-		flusher.Flush()
-		return true
+		return handlers.WriteStreamHeartbeat(c.Writer)
 	}
 	keepAliveC, stopKeepAlive := handlers.NewPreFirstTokenKeepAliveTicker(h.CurrentConfig())
 	defer stopKeepAlive()
@@ -730,7 +736,10 @@ func (h *OpenAIAPIHandler) handleCompletionsStreamingResponse(c *gin.Context, ra
 				}
 				commitSSE()
 				_, _ = fmt.Fprintf(c.Writer, "data: [DONE]\n\n")
-				flusher.Flush()
+				if errFlush := httpwire.FlushResponse(c.Writer); errFlush != nil {
+					cliCancel(errFlush)
+					return
+				}
 				cliCancel(nil)
 				return
 			}
@@ -742,7 +751,10 @@ func (h *OpenAIAPIHandler) handleCompletionsStreamingResponse(c *gin.Context, ra
 			if termErr := chunkTerminalError(chunk); termErr != nil {
 				h.LoggingAPIResponseError(c, termErr)
 				_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", string(chunk))
-				flusher.Flush()
+				if errFlush := httpwire.FlushResponse(c.Writer); errFlush != nil {
+					cliCancel(errFlush)
+					return
+				}
 				cliCancel(termErr.Error)
 				return
 			}
@@ -753,7 +765,10 @@ func (h *OpenAIAPIHandler) handleCompletionsStreamingResponse(c *gin.Context, ra
 			if converted != nil {
 				initialHasFinishReason = chunkHasFinishReason(converted)
 				_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", string(converted))
-				flusher.Flush()
+				if errFlush := httpwire.FlushResponse(c.Writer); errFlush != nil {
+					cliCancel(errFlush)
+					return
+				}
 			}
 
 			done := make(chan struct{})
@@ -790,7 +805,10 @@ func (h *OpenAIAPIHandler) handleCompletionsStreamingResponse(c *gin.Context, ra
 			}, convertedChan, errChan, initialHasFinishReason)
 			return
 		case <-keepAliveC:
-			writeKeepAlive()
+			if !writeKeepAlive() {
+				cliCancel(context.Canceled)
+				return
+			}
 		}
 	}
 }

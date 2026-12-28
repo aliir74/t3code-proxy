@@ -542,7 +542,8 @@ func (h *Handler) ImportOAuthV8(c *gin.Context) {
 // VerifyAuthFileV8 runs an operator-triggered, account-pinned inference verification
 // using an isolated session and minimal non-user prompt/token budget.
 func (h *Handler) VerifyAuthFileV8(c *gin.Context) {
-	if h == nil || h.authManager == nil {
+	manager := h.authManagerSnapshot()
+	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth manager is not available"})
 		return
 	}
@@ -601,13 +602,13 @@ func (h *Handler) VerifyAuthFileV8(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name or auth_index is required"})
 		return
 	}
-	targetAuth, okTarget := h.lookupAuthFile(targetName, targetAuthIndex)
+	targetAuth, okTarget := lookupAuthFile(manager, targetName, targetAuthIndex)
 	if !okTarget || targetAuth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
 	}
 
-	updated, errVerify := h.authManager.VerifyInference(c.Request.Context(), targetAuth.ID, model)
+	updated, errVerify := manager.VerifyInference(c.Request.Context(), targetAuth.ID, model)
 	var entry gin.H
 	if updated != nil {
 		entry = h.buildAuthFileEntry(updated, authFileQuotaContext{v8: true})

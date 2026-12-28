@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/rune-oai/t3code-proxy/internal/httpwire"
 	"github.com/rune-oai/t3code-proxy/internal/interfaces"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/net/context"
@@ -91,6 +92,14 @@ func PendingStreamError(errs <-chan *interfaces.ErrorMessage) (*interfaces.Error
 	return nil, false
 }
 
+// WriteStreamHeartbeat reports disconnects even when the upstream is idle.
+func WriteStreamHeartbeat(w http.ResponseWriter) bool {
+	if _, errWrite := w.Write([]byte(": keep-alive\n\n")); errWrite != nil {
+		return false
+	}
+	return httpwire.FlushResponse(w) == nil
+}
+
 type StreamForwardOptions struct {
 	// KeepAliveInterval overrides the configured streaming keep-alive interval.
 	// If nil, the configured default is used. If set to <= 0, keep-alives are disabled.
@@ -138,14 +147,20 @@ func (h *BaseAPIHandler) ForwardStream(c *gin.Context, flusher http.Flusher, can
 		return
 	}
 
-	flush := func() bool {
-		if opts.Flush != nil {
-			if errFlush := opts.Flush(); errFlush != nil {
-				cancel(errFlush)
-				return false
+	flushResponse := opts.Flush
+	if flushResponse == nil {
+		flushResponse = func() error {
+			if w, ok := flusher.(http.ResponseWriter); ok {
+				return httpwire.FlushResponse(w)
 			}
-		} else {
 			flusher.Flush()
+			return nil
+		}
+	}
+	flush := func() bool {
+		if errFlush := flushResponse(); errFlush != nil {
+			cancel(errFlush)
+			return false
 		}
 		return true
 	}
@@ -153,13 +168,6 @@ func (h *BaseAPIHandler) ForwardStream(c *gin.Context, flusher http.Flusher, can
 	writeChunk := opts.WriteChunk
 	if writeChunk == nil {
 		writeChunk = func([]byte) {}
-	}
-
-	writeKeepAlive := opts.WriteKeepAlive
-	if writeKeepAlive == nil {
-		writeKeepAlive = func() {
-			_, _ = c.Writer.Write([]byte(": keep-alive\n\n"))
-		}
 	}
 
 	keepAliveInterval := StreamingKeepAliveInterval(h.CurrentConfig())
@@ -270,7 +278,12 @@ func (h *BaseAPIHandler) ForwardStream(c *gin.Context, flusher http.Flusher, can
 			cancel(execErr)
 			return
 		case <-keepAliveC:
-			writeKeepAlive()
+			if opts.WriteKeepAlive != nil {
+				opts.WriteKeepAlive()
+			} else if _, errWrite := c.Writer.Write([]byte(": keep-alive\n\n")); errWrite != nil {
+				cancel(errWrite)
+				return
+			}
 			if !flush() {
 				return
 			}

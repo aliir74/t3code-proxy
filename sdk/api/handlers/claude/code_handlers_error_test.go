@@ -907,3 +907,33 @@ func TestClaudeStreamMultiLineDataEventsAreRecognizedAcrossChunks(t *testing.T) 
 		}
 	})
 }
+
+func TestClaudeKeepAliveOnlyBetweenCompleteEvents(t *testing.T) {
+	ticks := make(chan time.Time)
+	restore := handlers.SetStreamingKeepAliveTickerFactoryForTest(func(time.Duration) (<-chan time.Time, func()) {
+		return ticks, func() {}
+	})
+	defer restore()
+	cfg := &sdkconfig.SDKConfig{}
+	cfg.Streaming.KeepAliveSeconds = 1
+	h := NewClaudeCodeAPIHandler(handlers.NewBaseAPIHandlers(cfg, nil))
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	data := make(chan []byte)
+	done := make(chan error, 1)
+	go h.forwardClaudeStream(c, c.Writer, func(err error) { done <- err }, data, nil)
+	const event = "event: message_stop\r\n"
+	const payload = "data: {\"type\":\"message_stop\"}\r\n\r\n"
+	for _, part := range []string{event, payload[:10], payload[10:]} {
+		data <- []byte(part)
+		ticks <- time.Now()
+	}
+	close(data)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Body.String(); got != event+payload+": keep-alive\n\n" {
+		t.Fatalf("heartbeat split a Claude event: %q", got)
+	}
+}

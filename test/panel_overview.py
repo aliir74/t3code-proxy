@@ -93,6 +93,34 @@ def check_list_recovery(page: Page) -> None:
     expect(page.get_by_role("main")).to_be_focused()
 
 
+def check_device_clock(page: Page) -> None:
+    """A device clock that is hours off must not move resets or age the readings."""
+    page.add_init_script("""{
+        const now = Date.now.bind(Date);
+        window.skew = 0;
+        Date.now = () => now() + window.skew;
+    }""")
+    page.goto(BASE + "?fixture=quota-history#/quota", wait_until="networkidle")
+    page.get_by_role("tab", name="Pools", exact=True).press("Enter")
+    expect(page.get_by_role("region", name="Capacity by provider")).to_be_visible()
+    page.wait_for_load_state("networkidle")
+    stale = page.get_by_text(re.compile("^Stale, "))
+    dates = page.get_by_role("group", name="Date range").locator('[aria-live="polite"]')
+    before = dates.inner_text()
+    stale_before = stale.count()
+    for hours in (-72, 72, 0):
+        page.evaluate("""hours => {
+            window.skew = hours * 3600000;
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""", hours)
+        page.wait_for_function("""async () => {
+            const { hubNow } = await import('/src/utils/time/sharedClock.ts');
+            return Math.abs(hubNow() - (Date.now() - window.skew)) < 180000;
+        }""")
+        expect(dates).to_have_text(before)
+        expect(stale).to_have_count(stale_before)
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
@@ -104,6 +132,7 @@ if __name__ == "__main__":
                        if route.request.url.startswith(BASE) else route.abort())
             check_overview(page, width)
             check_list_recovery(page)
+            check_device_clock(page)
             print(f"Chromium {browser.version} passed at {width}px")
             page.close()
         browser.close()
