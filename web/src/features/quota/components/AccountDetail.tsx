@@ -15,6 +15,7 @@
 
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { accountDiagnostic } from '@/utils/accountDiagnostic';
 import { Button } from '@/components/ui/Button';
 import { IconRefreshCw, IconTimer } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/Skeleton';
@@ -227,7 +228,9 @@ export function AccountDetail(props: AccountDetailProps) {
         problem={
           problem ||
           (recorded?.error
-            ? t('quota_accounts.read_failed_message', { message: recorded.error })
+            ? t('quota_accounts.read_failed_message', {
+                message: accountDiagnostic(t, recorded.error),
+              })
             : '')
         }
         notice={claudeReset.message ? t(`claude_reset.${claudeReset.message}`) : ''}
@@ -366,7 +369,11 @@ export function HistoryAccountDetail(props: HistoryAccountDetailProps) {
       <DetailFoot
         busy=""
         problem={
-          props.error ? t('quota_accounts.read_failed_message', { message: props.error }) : ''
+          props.error
+            ? t('quota_accounts.read_failed_message', {
+                message: accountDiagnostic(t, props.error),
+              })
+            : ''
         }
         kept={props.lastReadAt !== null}
         readAt={props.lastReadAt}
@@ -385,7 +392,7 @@ function LimitRows({ windows, now, locale }: HistoryAccountDetailProps) {
   return windows.map(({ key, label, reading, inTable }) => {
     if (!reading) return null;
     const { remaining, resetsAt, budget } = reading;
-    const percent = Math.round(remaining);
+    const percent = remaining;
     return (
       <div
         key={key}

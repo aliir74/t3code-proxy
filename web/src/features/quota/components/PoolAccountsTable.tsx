@@ -13,6 +13,7 @@
 
 import { Fragment, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { accountDiagnostic } from '@/utils/accountDiagnostic';
 import { StatusDot, type BadgeTone } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { AccountGrip } from './AccountGrip';
@@ -113,7 +114,7 @@ function Meter({
       </span>
     );
   }
-  const value = Math.round(reading.remaining);
+  const value = reading.remaining;
   const text = t('quota_accounts.percent_left', { value: formatPoolPercent(value) });
   const meter = (
     <span
@@ -253,12 +254,15 @@ export function PoolAccountsTable({
     if (row.signIn !== 'required' && row.error) {
       if (needsVerification(row.error))
         add('verify', 'destructive', 'badge_verify', t('quota_accounts.verify_hint'));
-      else add('failed', 'destructive', 'badge_read_failed', row.error);
+      else add('failed', 'destructive', 'badge_read_failed', accountDiagnostic(t, row.error));
     }
     return list;
   };
 
   const renderCredits = (row: PoolAccountRow) => {
+    if (row.disabled || row.signIn === 'required') {
+      return <span className={styles.muted}>{t('quota_accounts.credits_unavailable')}</span>;
+    }
     const entry = banked?.[row.authIndex];
     const loading = !entry || (entry.status === 'loading' && entry.resets.length === 0);
     const resets = validResets(entry?.resets, now);
@@ -272,7 +276,7 @@ export function PoolAccountsTable({
           {loading ? (
             <span className={styles.muted}>{t('quota_accounts.credits_loading')}</span>
           ) : entry.status === 'error' ? (
-            <span className={styles.muted} title={entry.error}>
+            <span className={styles.muted} title={accountDiagnostic(t, entry.error)}>
               {t('quota_accounts.credits_unavailable')}
             </span>
           ) : (
@@ -290,7 +294,7 @@ export function PoolAccountsTable({
           <Button
             variant="secondary"
             size="sm"
-            disabled={row.disabled || (redeeming !== null && redeeming !== undefined)}
+            disabled={redeeming != null}
             loading={redeeming === row.authIndex}
             title={retry ? t('claude_reset.unknown') : undefined}
             onClick={() => onUseReset(row)}
@@ -304,10 +308,15 @@ export function PoolAccountsTable({
 
   /** Without a column of its own, a banked reset shows only on the account that holds one. */
   const renderInlineReset = (row: PoolAccountRow) => {
+    if (row.disabled || row.signIn === 'required') return null;
     const entry = generic ? banked?.[row.authIndex] : undefined;
     // The row already says why an account that cannot be read at all has nothing to show.
-    if (entry?.status === 'error' && !row.error && row.signIn !== 'required') {
-      return <span title={entry.error}>{t('quota_accounts.banked_unavailable')}</span>;
+    if (entry?.status === 'error' && !row.error) {
+      return (
+        <span title={accountDiagnostic(t, entry.error)}>
+          {t('quota_accounts.banked_unavailable')}
+        </span>
+      );
     }
     const resets = validResets(entry?.resets, now);
     if (resets.length === 0) return null;
@@ -317,7 +326,7 @@ export function PoolAccountsTable({
       expiresAt === null
         ? undefined
         : t('quota_accounts.credit_expires', { date: formatMonthDay(expiresAt, locale) });
-    return onUseReset && !row.disabled ? (
+    return onUseReset ? (
       <button
         type="button"
         className={styles.inlineReset}

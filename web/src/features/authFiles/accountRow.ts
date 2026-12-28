@@ -14,15 +14,15 @@ export type AccountStatus = {
   kind: AccountStatusKind;
   /** Upstream message or cooldown reason worth showing on hover / expand. */
   reason: string;
-  /** Seconds until the earliest account-wide cooldown ends; 0 when not cooling. */
+  /** Seconds until all account-wide cooldowns end; 0 when not cooling. */
   cooldownSeconds: number;
   /** Models cooling down while the account itself stays usable. */
   coolingModels: number;
 };
 
 /**
- * Order of precedence: disabled (owner's choice) > error (unusable) > account-wide
- * cooldown > warning message > active. Model-only cooldowns keep the account active.
+ * A disabled account takes precedence over cooldowns, errors and warnings.
+ * Model-only cooldowns keep the account active.
  */
 export function resolveAccountStatus(file: AuthFileItem, nowMs: number): AccountStatus {
   const message = getAuthFileStatusMessage(file);
@@ -38,10 +38,12 @@ export function resolveAccountStatus(file: AuthFileItem, nowMs: number): Account
   };
 
   if (file.disabled === true || status === 'disabled') return { ...base, kind: 'disabled' };
-  if (file.unavailable === true || status === 'error') return { ...base, kind: 'error' };
+  // A timed account restriction also sets unavailable. A model can recover
+  // earlier without making the account usable.
   if (cooldown?.credentialWide) {
-    return { ...base, kind: 'cooling', cooldownSeconds: cooldown.earliestSeconds };
+    return { ...base, kind: 'cooling', cooldownSeconds: cooldown.credentialSeconds };
   }
+  if (file.unavailable === true || status === 'error') return { ...base, kind: 'error' };
   if (base.reason) return { ...base, kind: 'warning' };
   return { ...base, kind: 'active' };
 }

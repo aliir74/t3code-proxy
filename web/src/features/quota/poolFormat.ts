@@ -65,7 +65,9 @@ export const formatMonthDay = (ms: number, locale: string): string =>
 /** Compact duration: "49m", "15h 49m", "2d 18h". */
 export const formatDuration = (ms: number): string => {
   const safe = Math.max(0, ms);
-  if (safe < HOUR_MS) return `${Math.max(1, Math.round(safe / MINUTE_MS))}m`;
+  if (safe === 0) return '0m';
+  if (safe < MINUTE_MS) return '<1m';
+  if (safe < HOUR_MS) return `${Math.floor(safe / MINUTE_MS)}m`;
   if (safe < 2 * DAY_MS) {
     const hours = Math.floor(safe / HOUR_MS);
     const minutes = Math.floor((safe % HOUR_MS) / MINUTE_MS);

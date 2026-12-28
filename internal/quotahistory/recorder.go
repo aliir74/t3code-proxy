@@ -741,10 +741,7 @@ func (r *Recorder) history(since, until, window int64) (History, error) {
 	}
 	duplicates := r.mistralDuplicates(r.trackable(r.pluginProviders(context.Background(), false)))
 	hidden := func(authIndex string) bool { return duplicates[authIndex] && !listed[authIndex] }
-	errScan := store.scan(since, until, func(rec record) {
-		if hidden(rec.AuthIndex) {
-			return
-		}
+	digest, errScan := store.readHistory(since, until, window, MaxSamplesPerAccount, hidden, func(rec record) {
 		if rec.Windows == nil {
 			rec.Windows = map[string]Window{}
 		}
@@ -754,13 +751,7 @@ func (r *Recorder) history(since, until, window int64) (History, error) {
 		return out, errScan
 	}
 	out.Samples = downsample(out.Samples, MaxSamplesPerAccount)
-	if window > 0 {
-		digest, errDigest := store.digest(window, until, MaxSamplesPerAccount, hidden)
-		if errDigest != nil {
-			return out, errDigest
-		}
-		out.Window = digest
-	}
+	out.Window = digest
 	return out, nil
 }
 

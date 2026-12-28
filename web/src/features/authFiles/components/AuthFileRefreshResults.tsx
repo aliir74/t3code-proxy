@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { accountDiagnostic } from '@/utils/accountDiagnostic';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import type { AuthFileRefreshResult } from '@/services/api/authFiles';
@@ -25,7 +26,9 @@ export function AuthFileRefreshResultsContent({ results }: { results: AuthFileRe
                   : 'auth_files.refresh_result_failed'
               )}
             </span>
-            {!result.success && result.error && <p className={styles.error}>{result.error}</p>}
+            {!result.success && result.error && (
+              <p className={styles.error}>{accountDiagnostic(t, result.error)}</p>
+            )}
           </li>
         ))}
       </ul>

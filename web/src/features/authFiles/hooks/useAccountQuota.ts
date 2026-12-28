@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { accountDiagnostic } from '@/utils/accountDiagnostic';
 import {
   captureQuotaCacheGeneration,
   commitIfQuotaCacheCurrent,
@@ -78,7 +79,7 @@ export function useAccountQuota(
         }));
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('common.unknown_error');
+      const message = accountDiagnostic(t, err);
       const status = getStatusFromError(err);
       // The error is shown in the row and its details; no toast for a state the
       // owner can already see where they are looking.
@@ -119,7 +120,7 @@ export function useAccountQuota(
             showNotification(t('codex_quota.reset_success', { name: file.name }), 'success');
           });
         } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : t('common.unknown_error');
+          const message = accountDiagnostic(t, err);
           commitIfQuotaCacheCurrent(cacheGeneration, () => {
             showNotification(t('codex_quota.reset_failed', { name: file.name, message }), 'error');
           });

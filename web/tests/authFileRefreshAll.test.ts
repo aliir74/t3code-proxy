@@ -106,3 +106,13 @@ describe('refresh result presentation', () => {
     expect(html).toContain('&lt;script&gt;');
   });
 });
+
+test('refresh failures never render a quoted grant', () => {
+  const html = renderToStaticMarkup(
+    createElement(AuthFileRefreshResultsContent, {
+      results: [{ id: 'fixture', success: false, error: 'refresh_token=fixture-private' }],
+    })
+  );
+  expect(html).not.toContain('fixture-private');
+  expect(html).toContain(i18n.t('common.private_diagnostic'));
+});

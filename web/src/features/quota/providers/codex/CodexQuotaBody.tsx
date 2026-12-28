@@ -4,6 +4,7 @@
 
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { accountDiagnostic } from '@/utils/accountDiagnostic';
 import type { CodexQuotaState } from '@/types';
 import {
   normalizePlanType,
@@ -203,7 +204,7 @@ export function CodexQuotaBody({
     ) : rateLimitResetCreditsError ? (
       <div className={classes.codexResetCreditsError}>
         {t('codex_quota.reset_credits_expiry_failed', {
-          message: rateLimitResetCreditsError,
+          message: accountDiagnostic(t, rateLimitResetCreditsError),
         })}
       </div>
     ) : null;

@@ -58,7 +58,7 @@ $line: 28px;
 }
 
 .colReset {
-  width: 192px;
+  width: 214px;
 }
 
 // Fits the count over its expiry date plus the "Use reset" button.
@@ -85,7 +85,8 @@ $line: 28px;
 .statusLineOrdered {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
   min-width: 0;
   // Under the first letter of the name: past the chevron and its gap.
   padding-left: 18px;
@@ -268,6 +269,7 @@ $line: 28px;
 
 .cellReset {
   display: block;
+  font-variant-numeric: tabular-nums;
   font-size: var(--text-sm);
   line-height: 1.35;
   color: var(--muted-foreground);
@@ -397,7 +399,6 @@ $line: 28px;
 }
 
 .colOrderedAccount {
-  // With the banked resets column the table is 938px, which fits beside the sidebar.
   width: 236px;
 }
 

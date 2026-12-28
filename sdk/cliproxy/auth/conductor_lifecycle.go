@@ -910,6 +910,7 @@ func (m *Manager) Load(ctx context.Context) error {
 		if auth == nil || auth.ID == "" {
 			continue
 		}
+		auth = auth.Clone()
 		NormalizeCredentialMetadata(auth.Metadata)
 		if errWeight := ValidateAuthWeight(auth); errWeight != nil {
 			continue
@@ -926,14 +927,33 @@ func (m *Manager) Load(ctx context.Context) error {
 		auth.Generation = 1
 		if prev, exists := previousAuths[auth.ID]; exists && prev != nil {
 			auth.CredentialVersion = max(auth.CredentialVersion, prev.CredentialVersion)
-			if CredentialsChanged(prev, auth) {
+			changed := CredentialsChanged(prev, auth)
+			if changed {
 				auth.CredentialVersion++
+			}
+			// Stores need not persist runtime rejections. A reload is not a new
+			// login when the rejected tokens are still in the file.
+			if strings.EqualFold(prev.Provider, auth.Provider) {
+				applyPreservedRejectedTokens(prev, auth, false)
+				applyPreservedRenewalState(prev, auth, updateModeReplace, now)
+				if !changed {
+					if prev.RefreshError != nil {
+						auth.NextRefreshAfter = prev.NextRefreshAfter
+						auth.RefreshFailures = prev.RefreshFailures
+					}
+					if hasUnauthorizedAuthFailure(prev) && !auth.Disabled && auth.Status != StatusDisabled {
+						auth.Status = StatusError
+						auth.StatusMessage = prev.StatusMessage
+						auth.Unavailable = true
+						auth.LastError = cloneError(prev.LastError)
+					}
+				}
 			}
 		}
 		if auth.CredentialVersion == 0 {
 			auth.CredentialVersion = 1
 		}
-		m.auths[auth.ID] = auth.Clone()
+		m.auths[auth.ID] = auth
 	}
 
 	type removalTombstone struct {

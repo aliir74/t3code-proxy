@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { accountDiagnostic } from '../src/utils/accountDiagnostic';
 import { getAuthFileRefreshKey } from '../src/features/authFiles/manualRefresh';
 
 const source = readFileSync('src/features/authFiles/hooks/useAuthFilesData.ts', 'utf8');
@@ -9,7 +10,7 @@ function harness() {
   let confirmation: (() => Promise<void>) | undefined;
   let results: unknown = null;
   let loads = 0;
-  let notifications = 0;
+  const messages: string[] = [];
   let invalidations = 0;
   const calls: unknown[][] = [];
   let resolve!: (value: unknown) => void;
@@ -24,6 +25,7 @@ function harness() {
   const env = {
     apiClient: { getConnectionRevision: () => revision },
     authFilesApi: { requestManualRefresh: request, requestAllManualRefresh: request },
+    accountDiagnostic,
     getAuthFileRefreshKey,
     isRuntimeOnlyAuthFile: () => false,
     supportsAuthFileManualRefresh: () => true,
@@ -37,8 +39,8 @@ function harness() {
     showConfirmation: (options: { onConfirm: () => Promise<void> }) => {
       confirmation = options.onConfirm;
     },
-    showNotification: () => {
-      notifications++;
+    showNotification: (message: string) => {
+      messages.push(message);
     },
     invalidateInFlightLoads: () => {
       invalidations++;
@@ -48,7 +50,7 @@ function harness() {
     loadFiles: async () => {
       loads++;
     },
-    t: (key: string) => key,
+    t: (key: string, options?: { message?: string }) => options?.message ?? key,
     useCallback: (fn: unknown) => fn,
   };
   const block = source.slice(
@@ -71,6 +73,7 @@ function harness() {
     resolve: (value: unknown) => resolve(value),
     reject: (error: Error) => reject(error),
     calls,
+    messages,
     get results() {
       return results;
     },
@@ -78,7 +81,7 @@ function harness() {
       return loads;
     },
     get notifications() {
-      return notifications;
+      return messages.length;
     },
     get invalidations() {
       return invalidations;
@@ -107,10 +110,10 @@ describe('credential refresh action lifecycle', () => {
     const h = harness();
     h.all();
     const pending = h.confirm();
-    h.reject(new Error('timeout'));
+    h.reject(new Error('refresh_token=fixture-private'));
     await pending;
     expect(h.results).toBeNull();
-    expect(h.notifications).toBe(1);
+    expect(h.messages).toEqual(['common.private_diagnostic']);
     expect(h.loads).toBe(1);
   });
 

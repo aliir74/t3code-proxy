@@ -6,13 +6,14 @@
 
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { accountDiagnostic } from '@/utils/accountDiagnostic';
 import {
   captureQuotaCacheGeneration,
   commitIfQuotaCacheCurrent,
   useNotificationStore,
 } from '@/stores';
 import type { AuthFileItem } from '@/types';
-import { getStatusFromError } from '@/utils/quota';
+import { getStatusFromError, resolveQuotaErrorMessage } from '@/utils/quota';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
 import { enrichQuotaInBackground } from '../quotaEnrichment';
 import { getQuotaMap, getQuotaSetter, type QuotaAdapter, type QuotaCardState } from '../providers';
@@ -52,7 +53,7 @@ export function useQuotaActions(disableControls: boolean) {
           showNotification(t('auth_files.quota_refresh_success', { name: file.name }), 'success');
         });
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : t('common.unknown_error');
+        const message = accountDiagnostic(t, err);
         const status = getStatusFromError(err);
         commitIfQuotaCacheCurrent(cacheGeneration, () => {
           setQuota((prev) => ({
@@ -60,7 +61,10 @@ export function useQuotaActions(disableControls: boolean) {
             [cacheKey]: adapter.buildErrorState(message, status),
           }));
           showNotification(
-            t('auth_files.quota_refresh_failed', { name: file.name, message }),
+            t('auth_files.quota_refresh_failed', {
+              name: file.name,
+              message: resolveQuotaErrorMessage(t, status, message),
+            }),
             'error'
           );
         });
@@ -97,7 +101,7 @@ export function useQuotaActions(disableControls: boolean) {
               showNotification(t('codex_quota.reset_success', { name: file.name }), 'success');
             });
           } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : t('common.unknown_error');
+            const message = accountDiagnostic(t, err);
             commitIfQuotaCacheCurrent(cacheGeneration, () => {
               showNotification(
                 t('codex_quota.reset_failed', { name: file.name, message }),

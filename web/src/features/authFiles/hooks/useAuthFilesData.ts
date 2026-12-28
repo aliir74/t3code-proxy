@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
+import { accountDiagnostic } from '@/utils/accountDiagnostic';
 import { apiClient, authFilesApi } from '@/services/api';
 import type { AuthFileRefreshResult } from '@/services/api/authFiles';
 import { getAuthFileRefreshKey } from '@/features/authFiles/manualRefresh';
@@ -211,7 +212,7 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
         setError('');
       } catch (err: unknown) {
         if (!isCurrentRequest()) return;
-        const errorMessage = err instanceof Error ? err.message : t('notification.refresh_failed');
+        const errorMessage = accountDiagnostic(t, err);
         setError(errorMessage);
       } finally {
         if (isCurrentRequest()) {
@@ -375,7 +376,7 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
         await loadFiles({ background: true });
       } catch (err: unknown) {
         if (connectionRevision !== apiClient.getConnectionRevision()) return;
-        const message = err instanceof Error ? err.message : t('notification.update_failed');
+        const message = accountDiagnostic(t, err);
         showNotification(t('auth_files.manual_refresh_failed', { name, message }), 'error');
       } finally {
         manualRefreshPendingRef.current.delete(key);
@@ -413,7 +414,7 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
           setRefreshResults(results);
         } catch (err: unknown) {
           if (connectionRevision !== apiClient.getConnectionRevision()) return;
-          const message = err instanceof Error ? err.message : t('notification.update_failed');
+          const message = accountDiagnostic(t, err);
           showNotification(t('auth_files.refresh_all_failed', { message }), 'error');
         } finally {
           refreshAllPendingRef.current = false;
@@ -482,7 +483,7 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
             await loadFiles({ background: true });
           } catch (err: unknown) {
             if (connectionRevision !== apiClient.getConnectionRevision()) return;
-            const message = err instanceof Error ? err.message : t('notification.update_failed');
+            const message = accountDiagnostic(t, err);
             showNotification(
               t('auth_files.cooldown_reset_failed', { name: item.name, message }),
               'error'

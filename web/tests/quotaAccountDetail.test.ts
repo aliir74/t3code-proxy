@@ -430,3 +430,51 @@ test('every account state reads on one status line, in the same place', () => {
   expect(statusOf('soon')).toEqual(['Sign in soon', 'Read failed']);
   expect(statusOf('plain')).toEqual([]);
 });
+
+test('account failures keep the last reading without exposing provider diagnostics in titles or text', () => {
+  const error = 'HTTP 503 Authorization: Bearer fixture-private';
+  const rows = buildPoolAccountRows(
+    normalizeQuotaHistory({ accounts: [], samples: [] }),
+    'claude',
+    [
+      { authIndex: 'a', label: 'active', plan: null, disabled: false, liveError: error },
+      { authIndex: 'b', label: 'off', plan: null, disabled: true },
+      { authIndex: 'c', label: 'expired', plan: null, disabled: false, signIn: 'required' },
+    ],
+    NOW
+  );
+  const table = renderToStaticMarkup(
+    createElement(PoolAccountsTable, {
+      provider: 'claude',
+      providerLabel: 'Claude',
+      rows,
+      now: NOW,
+      locale: 'en',
+      banked: { a: { status: 'error', resets: [], error } },
+    })
+  );
+  expect(table).not.toContain('fixture-private');
+  expect(table).not.toContain('Loading…');
+  expect(table).toContain('Read failed');
+  expect(table).toContain('title="HTTP 503"');
+  const detail = renderToStaticMarkup(
+    createElement(HistoryAccountDetail, {
+      windows: [
+        {
+          key: 'seven_day',
+          label: 'Weekly',
+          reading: { remaining: 0.2, resetsAt: NOW + 30000, readAt: NOW },
+        },
+      ],
+      lastReadAt: NOW,
+      error,
+      now: NOW,
+      locale: 'en',
+    })
+  );
+  expect(detail).not.toContain('fixture-private');
+  expect(detail).toContain('Showing the reading from');
+  expect(detail).toContain('HTTP 503');
+  expect(detail).toContain('&lt;1%');
+  expect(detail).toContain('&lt;1m');
+});
