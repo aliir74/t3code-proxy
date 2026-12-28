@@ -7,6 +7,7 @@
  * as API-key cooldowns, session pinning or WebSocket preference.
  */
 
+import { cooldownRemainingSeconds } from '@/features/authFiles/cooldowns';
 import { isModelExcluded } from '@/components/excludedModels/excludedModelRules';
 import type {
   RouteMember,
@@ -414,7 +415,6 @@ export function activeCooldownSeconds(
 ): number {
   const snapshot = member.cooldowns;
   if (!snapshot?.records) return 0;
-  const elapsed = Math.max(0, nowMs - snapshot.receivedAtMs) / 1000;
   let requested: string | null = null;
   if (model) {
     const lower = model.trim().toLowerCase();
@@ -425,7 +425,7 @@ export function activeCooldownSeconds(
   }
   let longest = 0;
   for (const record of snapshot.records) {
-    const remaining = Math.ceil(record.remainingSeconds - elapsed);
+    const remaining = cooldownRemainingSeconds(record, snapshot.receivedAtMs, nowMs);
     if (remaining <= 0) continue;
     const blocks =
       record.scope === 'credential' ||

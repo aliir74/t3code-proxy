@@ -146,7 +146,8 @@ retain the corresponding business operation's fields.
 | `/observability/logs/errors` | GET | List error-log files. |
 | `/observability/logs/errors/<name>` | GET | Download a diagnostic summary of the failed request. |
 | `/observability/logs/requests/<id>` | GET | Download a request diagnostic summary. Both downloads include only timestamps, methods, transports and status codes. The original logs stay on the hub. |
-| `/observability/usage/api-keys` | GET | Get API-key usage. |
+| `/observability/requests/in-flight` | GET | Standalone counts by provider, UTC `observed_at` and, while busy, `oldest_started_at`. Home returns empty counts. |
+| `/observability/usage/api-keys` | GET | Get usage by provider. Each entry key is `sha256:<URL digest>&#124;<key digest>`. Hash each trimmed UTF-8 value separately with SHA-256 and use lowercase hex. Older hubs returned the literal URL and key. |
 | `/observability/usage/queue` | GET | Get queued usage events. |
 | `/quota-history` | GET | Read recorded quota samples (`since`/`until` in Unix ms). See [quota history](quota-history.md). |
 | `/quota-history/refresh` | POST | Poll every enabled, selected account with quota-history support. |

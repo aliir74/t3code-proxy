@@ -13,23 +13,22 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+type retryPolicy struct {
+	rounds      int
+	credentials int
+	maxWait     time.Duration
+}
+
 // SetRetryConfig updates additional credential retry rounds, the per-round credential limit, and the cooldown wait interval.
 func (m *Manager) SetRetryConfig(retry int, maxRetryInterval time.Duration, maxRetryCredentials int) {
 	if m == nil {
 		return
 	}
-	if retry < 0 {
-		retry = 0
-	}
-	if maxRetryCredentials < 0 {
-		maxRetryCredentials = 0
-	}
-	if maxRetryInterval < 0 {
-		maxRetryInterval = 0
-	}
-	m.requestRetry.Store(int32(retry))
-	m.maxRetryCredentials.Store(int32(maxRetryCredentials))
-	m.maxRetryInterval.Store(maxRetryInterval.Nanoseconds())
+	m.retryPolicy.Store(&retryPolicy{
+		rounds:      max(0, retry),
+		credentials: max(0, maxRetryCredentials),
+		maxWait:     max(0, maxRetryInterval),
+	})
 }
 
 // RegisterExecutor registers a provider executor with the manager.

@@ -20,6 +20,7 @@ const requestScopedNotFoundMessage = "Item with id 'rs_0b5f3eb6f51f175c0169ca74e
 
 func TestManager_ShouldRetryAfterError_RespectsAuthRequestRetryOverride(t *testing.T) {
 	m := NewManager(nil, nil, nil)
+	m.RegisterExecutor(&retryRoundCallExecutor{identifier: "claude"})
 	m.SetRetryConfig(3, 30*time.Second, 0)
 
 	model := "test-model"
@@ -73,6 +74,7 @@ func TestManager_ShouldRetryAfterError_RespectsAuthRequestRetryOverride(t *testi
 
 func TestManager_ShouldRetryAfterError_SkipsWrappedHomeConcurrencyBusy(t *testing.T) {
 	m := NewManager(nil, nil, nil)
+	m.RegisterExecutor(&retryRoundCallExecutor{identifier: "codex"})
 	m.SetRetryConfig(1, 30*time.Second, 0)
 	if _, errRegister := m.Register(context.Background(), &Auth{ID: "retry-auth", Provider: "codex"}); errRegister != nil {
 		t.Fatalf("register auth: %v", errRegister)
@@ -88,6 +90,7 @@ func TestManager_ShouldRetryAfterError_SkipsWrappedHomeConcurrencyBusy(t *testin
 
 func TestManager_ShouldRetryAfterError_RetriesLocalRoundWithoutCooldown(t *testing.T) {
 	m := NewManager(nil, nil, nil)
+	m.RegisterExecutor(&retryRoundCallExecutor{identifier: "codex"})
 	m.SetRetryConfig(1, 0, 0)
 	model := "gpt-retry-without-cooldown-" + uuid.NewString()
 	registry.GetGlobalRegistry().RegisterClient("retry-auth", "codex", []*registry.ModelInfo{{ID: model}})
@@ -109,6 +112,7 @@ func TestManager_ShouldRetryAfterError_RetriesLocalRoundWithoutCooldown(t *testi
 
 func TestManager_ShouldRetryAfterError_DoesNotWaitWhenAnotherCredentialIsAvailable(t *testing.T) {
 	m := NewManager(nil, nil, nil)
+	m.RegisterExecutor(&retryRoundCallExecutor{identifier: "codex"})
 	m.SetRetryConfig(1, time.Minute, 1)
 	model := "retry-available-credential-" + uuid.NewString()
 	next := time.Now().Add(30 * time.Second)
@@ -138,6 +142,7 @@ func TestManager_ShouldRetryAfterError_DoesNotWaitWhenAnotherCredentialIsAvailab
 
 func TestManager_ShouldRetryAfterError_IgnoresUnrelatedModelOverride(t *testing.T) {
 	m := NewManager(nil, nil, nil)
+	m.RegisterExecutor(&retryRoundCallExecutor{identifier: "codex"})
 	m.SetRetryConfig(0, 0, 0)
 	targetModel := "retry-target-" + uuid.NewString()
 	unrelatedModel := "retry-unrelated-" + uuid.NewString()
@@ -162,6 +167,7 @@ func TestManager_ShouldRetryAfterError_IgnoresUnrelatedModelOverride(t *testing.
 
 func TestManager_ShouldRetryAfterError_IgnoresDisabledRetryOverride(t *testing.T) {
 	m := NewManager(nil, nil, nil)
+	m.RegisterExecutor(&retryRoundCallExecutor{identifier: "codex"})
 	m.SetRetryConfig(0, 0, 0)
 	if _, errRegister := m.Register(context.Background(), &Auth{ID: "active-auth", Provider: "codex", Metadata: map[string]any{"request_retry": 0}}); errRegister != nil {
 		t.Fatalf("register active auth: %v", errRegister)
@@ -189,6 +195,7 @@ func TestManager_ShouldRetryAfterError_IgnoresNonRoundCooldownOverrides(t *testi
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			manager := NewManager(nil, nil, nil)
+			manager.RegisterExecutor(&retryRoundCallExecutor{identifier: "codex"})
 			manager.SetRetryConfig(0, time.Minute, 0)
 			model := "retry-non-round-" + uuid.NewString()
 			if test.state.Status != StatusDisabled {
@@ -261,6 +268,7 @@ func TestManager_ShouldRetryAfterError_IgnoresRequestIneligibleOverrides(t *test
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			manager := NewManager(nil, nil, nil)
+			manager.RegisterExecutor(&retryRoundCallExecutor{identifier: "codex"})
 			manager.SetRetryConfig(0, 0, 0)
 			model := "retry-eligibility-" + uuid.NewString()
 			for _, auth := range []*Auth{test.eligible, test.ineligible} {
@@ -337,6 +345,7 @@ func TestManager_RequestRetryRunsAdditionalLocalRoundWithoutCooldown(t *testing.
 
 func TestManager_ShouldRetryAfterError_UsesOAuthModelAliasForCooldown(t *testing.T) {
 	m := NewManager(nil, nil, nil)
+	m.RegisterExecutor(&retryRoundCallExecutor{identifier: "kimi"})
 	m.SetRetryConfig(3, 30*time.Second, 0)
 	m.SetOAuthModelAlias(map[string][]internalconfig.OAuthModelAlias{
 		"kimi": {

@@ -24,7 +24,7 @@ func (m *Manager) executeHome(ctx context.Context, providers []string, req clipr
 	retryRoundWaited := false
 	var preferredUpstreamErr error
 	for {
-		response, errExecute := m.executeHomeOnce(ctx, providers, req, opts, countTokens, maxRetryCredentials, &homeRetryLimit, attempt)
+		response, errExecute := m.executeHomeOnce(ctx, providers, req, opts, countTokens, maxRetryCredentials, &homeRetryLimit, attempt, defaultRequestRetry)
 		if errExecute == nil {
 			return response, nil
 		}
@@ -32,7 +32,7 @@ func (m *Manager) executeHome(ctx context.Context, providers []string, req clipr
 			preferredUpstreamErr = errExecute
 		}
 		if retryRoundPending {
-			if wait, okWait := pendingHomeRetryRoundDelay(errExecute, maxWait, &homeRetryLimit, pinnedAuthIDFromMetadata(opts.Metadata) == ""); okWait && m.homeRetryAllowed(attempt-1, homeRetryLimit) {
+			if wait, okWait := pendingHomeRetryRoundDelay(errExecute, maxWait, &homeRetryLimit, pinnedAuthIDFromMetadata(opts.Metadata) == ""); okWait && m.homeRetryAllowed(attempt-1, homeRetryLimit, defaultRequestRetry) {
 				if retryRoundWaited {
 					return cliproxyexecutor.Response{}, errExecute
 				}
@@ -64,11 +64,7 @@ func (m *Manager) executeHome(ctx context.Context, providers []string, req clipr
 	}
 }
 
-func (m *Manager) executeHomeOnce(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, countTokens bool, maxRetryCredentials int, homeRetryLimit *int, retryRounds ...int) (cliproxyexecutor.Response, error) {
-	retryRound := 0
-	if len(retryRounds) > 0 {
-		retryRound = retryRounds[0]
-	}
+func (m *Manager) executeHomeOnce(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, countTokens bool, maxRetryCredentials int, homeRetryLimit *int, retryRound, defaultRequestRetry int) (cliproxyexecutor.Response, error) {
 	routeModel := authSelectionModelFromOptions(opts, req.Model)
 	responseAlias := requestedModelAliasFromOptions(opts, routeModel)
 	executionModel, restoreExecutionModel := executionModelForAuthSelection(opts, req.Model)
@@ -107,7 +103,7 @@ func (m *Manager) executeHomeOnce(ctx context.Context, providers []string, req c
 			selection.End("missing_execution_target")
 			return cliproxyexecutor.Response{}, &Error{Code: "executor_not_found", Message: "executor not registered"}
 		}
-		m.observeHomeRetryLimit(auth, selection, homeRetryLimit)
+		m.observeHomeRetryLimit(auth, selection, homeRetryLimit, defaultRequestRetry)
 		if _, seen := tried[auth.ID]; seen {
 			if errEnd := m.endHomeSelectionBeforeRedispatch(ctx, selection, "repeated_auth"); errEnd != nil {
 				return cliproxyexecutor.Response{}, errEnd

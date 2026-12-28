@@ -7,6 +7,7 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	internalconfig "github.com/rune-oai/t3code-proxy/internal/config"
 	"github.com/rune-oai/t3code-proxy/internal/home"
@@ -449,6 +450,91 @@ func TestExecuteHomeRetryRoundCredentialWindows(t *testing.T) {
 			newCalls, oldCalls := dispatcher.dispatchMethodCalls()
 			if newCalls == 0 || oldCalls != 0 {
 				t.Fatalf("Home dispatcher method calls = new %d, old %d; want new interface only", newCalls, oldCalls)
+			}
+		})
+	}
+}
+
+func TestRetryConfigPublishedTogether(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	var wg sync.WaitGroup
+	for n := 1; n <= 3; n++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 10000 {
+				m.SetRetryConfig(n, time.Duration(n)*time.Second, 2*n)
+				rounds, cap, interval := m.retrySettings()
+				if cap != 2*rounds || interval != time.Duration(rounds)*time.Second {
+					t.Errorf("mixed retry settings: rounds %d, cap %d, interval %s", rounds, cap, interval)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestRetryWaitUsesSelectableProviders(t *testing.T) {
+	for _, alias := range []string{"kimi.ai", "kimi.com"} {
+		t.Run(alias, func(t *testing.T) {
+			m := NewManager(nil, nil, nil)
+			m.RegisterExecutor(&retryRoundCallExecutor{identifier: "kimi"})
+			m.SetRetryConfig(1, time.Minute, 1)
+			next := time.Now().Add(30 * time.Second)
+			for _, provider := range []string{alias, "unregistered"} {
+				a := &Auth{ID: provider, Provider: provider}
+				if provider == alias {
+					a.Unavailable = true
+					a.NextRetryAfter = next
+					a.LastError = &Error{HTTPStatus: http.StatusBadGateway}
+				}
+				if _, err := m.Register(t.Context(), a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, providers := range [][]string{{alias}, {alias, "unregistered"}} {
+				wait, retry := m.shouldRetryAfterError(&Error{HTTPStatus: http.StatusBadGateway}, 0, providers, "", time.Minute)
+				if !retry || wait <= 0 || wait > 30*time.Second {
+					t.Errorf("providers %v: retry %v, wait %v, want wait for Kimi cooldown", providers, retry, wait)
+				}
+			}
+		})
+	}
+}
+
+type reloadingHomeDispatcher struct {
+	*retryContractHomeDispatcher
+	manager *Manager
+}
+
+func (d *reloadingHomeDispatcher) RPopAuthWithConstraints(ctx context.Context, model, session string, headers http.Header, count int, excluded []string, pinned string) ([]byte, error) {
+	d.manager.SetRetryConfig(2, time.Second, 1)
+	return d.retryContractHomeDispatcher.RPopAuthWithConstraints(ctx, model, session, headers, count, excluded, pinned)
+}
+
+func TestHomeRetryBudgetSurvivesReloadDuringSelection(t *testing.T) {
+	for _, path := range []string{"execute", "count", "stream"} {
+		t.Run(path, func(t *testing.T) {
+			m := NewManager(nil, nil, nil)
+			m.SetConfig(&internalconfig.Config{Home: internalconfig.HomeConfig{Enabled: true}})
+			m.SetRetryConfig(0, time.Second, 1)
+			m.PublishHomeDispatch(&reloadingHomeDispatcher{&retryContractHomeDispatcher{authIDs: []string{"home-retry-a"}}, m}, executionregistry.New(), 1)
+			exec := &retryContractHomeExecutor{failure: &Error{HTTPStatus: http.StatusBadGateway, Message: "unavailable"}}
+			m.RegisterExecutor(exec)
+			providers := []string{exec.Identifier()}
+			req := cliproxyexecutor.Request{Model: "gpt"}
+			var err error
+			switch path {
+			case "execute":
+				_, err = m.Execute(t.Context(), providers, req, cliproxyexecutor.Options{})
+			case "count":
+				_, err = m.ExecuteCount(t.Context(), providers, req, cliproxyexecutor.Options{})
+			case "stream":
+				_, err = m.ExecuteStream(t.Context(), providers, req, cliproxyexecutor.Options{Stream: true})
+			}
+			if calls := exec.Calls(); len(calls) != 1 || statusCodeFromError(err) != http.StatusBadGateway {
+				t.Fatalf("calls %v, error %v, want one attempt and 502", calls, err)
 			}
 		})
 	}

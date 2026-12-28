@@ -4,6 +4,7 @@ import { apiKeyUsageApi } from '@/services/api';
 import { useAuthStore } from '@/stores';
 import {
   normalizeRecentRequestUsageEntry,
+  normalizeUsageKey,
   type ApiKeyUsageResponse,
   type RecentRequestUsageEntry,
 } from '@/utils/recentRequests';
@@ -69,7 +70,8 @@ const normalizeApiKeyUsageResponse = (payload: ApiKeyUsageResponse): ProviderRec
 
     const usageByCompositeKey = new Map<string, RecentRequestUsageEntry>();
     Object.entries(entries).forEach(([compositeKey, entry]) => {
-      usageByCompositeKey.set(compositeKey, normalizeRecentRequestUsageEntry(entry));
+      const key = normalizeUsageKey(compositeKey);
+      if (key) usageByCompositeKey.set(key, normalizeRecentRequestUsageEntry(entry));
     });
 
     usageByProvider.set(providerKey, usageByCompositeKey);

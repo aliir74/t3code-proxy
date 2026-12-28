@@ -350,6 +350,11 @@ func (s *Server) homeHeartbeatMiddleware() gin.HandlerFunc {
 		client := home.Current()
 		if client == nil || !client.HeartbeatOK() {
 			closeUnconsumedRequestOnAbort(c)
+			if c.FullPath() == "/healthz" {
+				c.Abort()
+				writeHealth(c, http.StatusServiceUnavailable, "not_ready")
+				return
+			}
 			c.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}

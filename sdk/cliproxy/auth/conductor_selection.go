@@ -1554,7 +1554,11 @@ func (m *Manager) retrySettings() (int, int, time.Duration) {
 	if m == nil {
 		return 0, 0, 0
 	}
-	return int(m.requestRetry.Load()), int(m.maxRetryCredentials.Load()), time.Duration(m.maxRetryInterval.Load())
+	policy := m.retryPolicy.Load()
+	if policy == nil {
+		return 0, 0, 0
+	}
+	return policy.rounds, policy.credentials, policy.maxWait
 }
 
 func effectiveRequestRetryLimit(auth *Auth, defaultRetry int) int {
@@ -1692,7 +1696,7 @@ func (m *Manager) closestCooldownWaitWithAttempted(providers []string, model str
 }
 
 func (m *Manager) closestCooldownWaitWithAttemptedForRequest(ctx context.Context, providers []string, model string, attempt int, eligibility authSelectionEligibility, pinnedAuthID string, defaultRequestRetry int, status int, attempted map[string]struct{}, clientHeaders ...http.Header) (time.Duration, bool) {
-	if m == nil || len(providers) == 0 {
+	if m == nil || attempt < 0 || len(providers) == 0 {
 		return 0, false
 	}
 	now := time.Now()
@@ -1701,7 +1705,7 @@ func (m *Manager) closestCooldownWaitWithAttemptedForRequest(ctx context.Context
 	}
 	providerSet := make(map[string]struct{}, len(providers))
 	for i := range providers {
-		key := strings.TrimSpace(strings.ToLower(providers[i]))
+		key := canonicalSchedulingProvider(providers[i])
 		if key == "" {
 			continue
 		}
@@ -1726,6 +1730,9 @@ func (m *Manager) closestCooldownWaitWithAttemptedForRequest(ctx context.Context
 		}
 		providerKey := executorKeyFromAuth(auth)
 		if _, ok := providerSet[providerKey]; !ok {
+			continue
+		}
+		if _, ok := m.executorLocked(providerKey); !ok {
 			continue
 		}
 		if model != "" && !m.authSupportsRouteModel(registryRef, auth, model) {
@@ -1794,65 +1801,6 @@ func (m *Manager) closestCooldownWaitWithAttemptedForRequest(ctx context.Context
 	return minWait, found
 }
 
-func (m *Manager) retryAllowed(attempt int, providers []string, model string, eligibility authSelectionEligibility, pinnedAuthID string, defaultRequestRetry int) bool {
-	return m.retryAllowedForRequest(nil, attempt, providers, model, eligibility, pinnedAuthID, defaultRequestRetry)
-}
-
-func (m *Manager) retryAllowedForRequest(ctx context.Context, attempt int, providers []string, model string, eligibility authSelectionEligibility, pinnedAuthID string, defaultRequestRetry int, clientHeaders ...http.Header) bool {
-	if m == nil || attempt < 0 || len(providers) == 0 {
-		return false
-	}
-	now := time.Now()
-	if defaultRequestRetry < 0 {
-		defaultRequestRetry = 0
-	}
-	providerSet := make(map[string]struct{}, len(providers))
-	for i := range providers {
-		key := strings.TrimSpace(strings.ToLower(providers[i]))
-		if key == "" {
-			continue
-		}
-		providerSet[key] = struct{}{}
-	}
-	if len(providerSet) == 0 {
-		return false
-	}
-
-	registryRef := registry.GetGlobalRegistry()
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, auth := range m.auths {
-		if auth == nil || auth.Disabled || auth.Status == StatusDisabled {
-			continue
-		}
-		if pinnedAuthID != "" && auth.ID != pinnedAuthID {
-			continue
-		}
-		if !eligibility.allows(auth) {
-			continue
-		}
-		providerKey := executorKeyFromAuth(auth)
-		if _, ok := providerSet[providerKey]; !ok {
-			continue
-		}
-		if model != "" && !m.authSupportsRouteModel(registryRef, auth, model) {
-			continue
-		}
-		effectiveRetry := effectiveRequestRetryLimit(auth, defaultRequestRetry)
-		if attempt >= effectiveRetry {
-			continue
-		}
-		checkModel := model
-		if strings.TrimSpace(model) != "" {
-			checkModel = m.selectionModelForAuth(auth, model)
-		}
-		if retryEligible, _ := retryRoundAvailabilityForAuthForRequest(ctx, auth, checkModel, now, clientHeaders...); retryEligible {
-			return true
-		}
-	}
-	return false
-}
-
 func (m *Manager) shouldRetryAfterError(err error, attempt int, providers []string, model string, maxWait time.Duration) (time.Duration, bool) {
 	defaultRequestRetry, _, _ := m.retrySettings()
 	return m.shouldRetryAfterErrorWithHomeRetryLimit(context.Background(), cliproxyexecutor.Options{}, err, attempt, providers, model, maxWait, -1, defaultRequestRetry)
@@ -1890,7 +1838,7 @@ func (m *Manager) shouldRetryAfterErrorWithAttempted(ctx context.Context, opts c
 	}
 	var exhausted *homeRetryRoundExhaustedError
 	if m.HomeEnabled() && errors.As(err, &exhausted) && exhausted != nil {
-		if !isRequestRetryRoundError(err) || !m.homeRetryAllowed(attempt, homeRetryLimit) {
+		if !isRequestRetryRoundError(err) || !m.homeRetryAllowed(attempt, homeRetryLimit, defaultRequestRetry) {
 			return 0, false
 		}
 		if exhausted.retryNow {
@@ -1907,7 +1855,7 @@ func (m *Manager) shouldRetryAfterErrorWithAttempted(ctx context.Context, opts c
 		return 0, true
 	}
 	if m.HomeEnabled() {
-		if status != http.StatusTooManyRequests || !m.homeRetryAllowed(attempt, homeRetryLimit) {
+		if status != http.StatusTooManyRequests || !m.homeRetryAllowed(attempt, homeRetryLimit, defaultRequestRetry) {
 			return 0, false
 		}
 		retryAfter := retryAfterFromError(err)
@@ -1933,39 +1881,29 @@ func (m *Manager) shouldRetryAfterErrorWithAttempted(ctx context.Context, opts c
 			pinnedAuthID = boundAuthID
 		}
 	}
-	if !isRequestRetryRoundError(err) || !m.retryAllowedForRequest(ctx, attempt, providers, model, eligibility, pinnedAuthID, defaultRequestRetry, opts.Headers) {
+	if !isRequestRetryRoundError(err) {
 		return 0, false
 	}
+	// Evaluate eligibility and timing under one read lock. A concurrent
+	// cooldown update must not turn an empty pool into an immediate retry.
 	wait, found := m.closestCooldownWaitWithAttemptedForRequest(ctx, providers, model, attempt, eligibility, pinnedAuthID, defaultRequestRetry, status, attempted, opts.Headers)
-	if found {
-		if wait > 0 && (maxWait <= 0 || wait > maxWait) {
-			return 0, false
-		}
-		return wait, true
+	if !found || (wait > 0 && (maxWait <= 0 || wait > maxWait)) {
+		return 0, false
 	}
-	if retryAfter := retryAfterFromError(err); retryAfter != nil {
-		if *retryAfter < 0 || (*retryAfter > 0 && (maxWait <= 0 || *retryAfter > maxWait)) {
-			return 0, false
-		}
-		return *retryAfter, true
-	}
-	return 0, true
+	return wait, true
 }
 
-func (m *Manager) homeRetryAllowed(attempt int, retryLimit int) bool {
+func (m *Manager) homeRetryAllowed(attempt, retryLimit, defaultRequestRetry int) bool {
 	if m == nil || !m.HomeEnabled() || attempt < 0 {
 		return false
 	}
 	if retryLimit < 0 {
-		retryLimit = int(m.requestRetry.Load())
-		if retryLimit < 0 {
-			retryLimit = 0
-		}
+		retryLimit = defaultRequestRetry
 	}
 	return attempt < retryLimit
 }
 
-func (m *Manager) observeHomeRetryLimit(auth *Auth, selection *HomeDispatchSelection, retryLimit *int) {
+func (m *Manager) observeHomeRetryLimit(auth *Auth, selection *HomeDispatchSelection, retryLimit *int, defaultRequestRetry int) {
 	if m == nil || retryLimit == nil {
 		return
 	}
@@ -1976,13 +1914,7 @@ func (m *Manager) observeHomeRetryLimit(auth *Auth, selection *HomeDispatchSelec
 	if auth == nil {
 		return
 	}
-	limit := int(m.requestRetry.Load())
-	if override, ok := auth.RequestRetryOverride(); ok {
-		limit = override
-	}
-	if limit < 0 {
-		limit = 0
-	}
+	limit := effectiveRequestRetryLimit(auth, defaultRequestRetry)
 	if *retryLimit < 0 || limit > *retryLimit {
 		*retryLimit = limit
 	}
@@ -2544,10 +2476,8 @@ func (m *Manager) SelectAuthExcluding(ctx context.Context, provider, model strin
 
 // MaxRetryCredentials returns the configured per-request credential retry cap (0 means unlimited).
 func (m *Manager) MaxRetryCredentials() int {
-	if m == nil {
-		return 0
-	}
-	return int(m.maxRetryCredentials.Load())
+	_, credentials, _ := m.retrySettings()
+	return credentials
 }
 
 // SelectAuthByKind selects one credential of the required kind through the

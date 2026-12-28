@@ -186,7 +186,9 @@ func TestManager_InFlightSnapshot_Streaming(t *testing.T) {
 	close(chunks)
 	for range result.Chunks {
 	}
-	waitForInFlightCount(t, m, 0)
+	if snapshot := m.InFlightSnapshot(); snapshot.InFlight != 0 || !snapshot.OldestStartedAt.IsZero() || len(snapshot.ByProvider) != 0 {
+		t.Fatalf("completed stream still counted at EOF: %+v", snapshot)
+	}
 }
 
 // TestManager_InFlightSnapshot_DisabledInHomeMode verifies that the standalone

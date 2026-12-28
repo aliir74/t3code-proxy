@@ -7,6 +7,7 @@ import { useProviderRecentRequests } from '@/components/providers/hooks/useProvi
 import {
   mergeRecentRequestBucketGroups,
   normalizeRecentRequestUsageEntry,
+  usageFingerprint,
   type RecentRequestBucket,
 } from '@/utils/recentRequests';
 import type { Config } from '@/types';
@@ -29,12 +30,6 @@ const EMPTY_TRAFFIC: TrafficWindow = {
   peakTotal: 0,
   peakIndex: -1,
   windowMinutes: 0,
-};
-
-/** `api-key-usage` keys look like `<baseUrl>|<apiKey>`; take what follows the first separator. */
-const apiKeyFromCompositeKey = (compositeKey: string): string => {
-  const separatorIndex = compositeKey.indexOf('|');
-  return separatorIndex < 0 ? '' : compositeKey.slice(separatorIndex + 1).trim();
 };
 
 const providerIdOfAuthFile = (file: AuthFileItem): string => {
@@ -180,7 +175,7 @@ export function useDashboardOverview() {
   const { traffic, providers } = useMemo(() => {
     const accumulators = new Map<string, ProviderAccumulator>();
     const allBucketGroups: RecentRequestBucket[][] = [];
-    const apiKeysFromUsage = new Set<string>();
+    const usageKeyFingerprints = new Set<string>();
 
     const accumulatorFor = (providerId: string): ProviderAccumulator => {
       const existing = accumulators.get(providerId);
@@ -193,10 +188,8 @@ export function useDashboardOverview() {
     usageByProvider.forEach((entriesByKey, providerId) => {
       const accumulator = accumulatorFor(providerId);
       entriesByKey.forEach((entry, compositeKey) => {
-        const apiKey = apiKeyFromCompositeKey(compositeKey);
-        if (apiKey) {
-          apiKeysFromUsage.add(apiKey);
-        }
+        const [, fingerprint] = compositeKey.split('|');
+        if (fingerprint) usageKeyFingerprints.add(fingerprint);
         accumulator.credentials += 1;
         accumulator.success += entry.success;
         accumulator.failure += entry.failed;
@@ -213,7 +206,11 @@ export function useDashboardOverview() {
         .toLowerCase();
       const account = String(file.account ?? '').trim();
       // Skip credentials already counted through api-key-usage.
-      if (accountType === 'api_key' && account && apiKeysFromUsage.has(account)) {
+      if (
+        accountType === 'api_key' &&
+        account &&
+        usageKeyFingerprints.has(usageFingerprint(account))
+      ) {
         return;
       }
 

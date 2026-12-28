@@ -1,6 +1,8 @@
 package management
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -54,21 +56,21 @@ func apiKeyUsageProviderKey(auth *coreauth.Auth) string {
 }
 
 // GetAPIKeyUsage returns recent request buckets for all in-memory api_key auths,
-// grouped by provider and keyed by "base_url|api_key".
+// grouped by provider. Only the legacy endpoint returns literal composite keys.
 func (h *Handler) GetAPIKeyUsage(c *gin.Context) {
 	if h == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler not initialized"})
 		return
 	}
 
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	c.Header("Cache-Control", "no-store")
+	manager := h.authManagerSnapshot()
 	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
 
+	v8 := c.GetBool(ConfigV8ContextKey)
 	now := time.Now()
 	out := make(map[string]map[string]apiKeyUsageEntry)
 	for _, auth := range manager.List() {
@@ -90,7 +92,14 @@ func (h *Handler) GetAPIKeyUsage(c *gin.Context) {
 				baseURL = strings.TrimSpace(auth.Attributes["base-url"])
 			}
 		}
-		compositeKey := baseURL + "|" + apiKey
+		var compositeKey string
+		if v8 {
+			// Keep the key fingerprint separate so the dashboard can deduplicate
+			// matching credential records without knowing their base URL.
+			compositeKey = fmt.Sprintf("sha256:%x|%x", sha256.Sum256([]byte(baseURL)), sha256.Sum256([]byte(apiKey)))
+		} else {
+			compositeKey = baseURL + "|" + apiKey
+		}
 		provider := apiKeyUsageProviderKey(auth)
 
 		recent := auth.RecentRequestsSnapshot(now)

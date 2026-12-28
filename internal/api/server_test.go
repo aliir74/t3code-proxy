@@ -756,6 +756,16 @@ func TestHealthzAccessLogging(t *testing.T) {
 					if recorder.Code != tc.status {
 						t.Fatalf("status = %d, want %d", recorder.Code, tc.status)
 					}
+					want := `{"status":"ok"}`
+					if tc.homeEnabled {
+						want = `{"status":"not_ready"}`
+					}
+					if method == http.MethodHead {
+						want = ""
+					}
+					if recorder.Body.String() != want || recorder.Header().Get("Cache-Control") != "no-store" {
+						t.Fatalf("probe body %q, cache %q", recorder.Body.String(), recorder.Header().Get("Cache-Control"))
+					}
 					count := 0
 					for _, entry := range hook.AllEntries() {
 						if _, ok := entry.Data["request_id"]; ok && strings.Contains(entry.Message, `"/healthz"`) {
