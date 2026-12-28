@@ -185,3 +185,15 @@ func TestCodexResetBounds(t *testing.T) {
 	assertWindow(t, windows, WindowFiveHour, 12, ptr(now.Add(time.Minute).UnixMilli()), 5)
 	assertWindow(t, windows, WindowSevenDay, 34, nil, 168)
 }
+
+func TestCodexExplicitWindowOverridesLegacySlot(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	windows, _, errParse := ParseCodexUsage([]byte(`{"rate_limit":{
+		"primary_window":{"used_percent":2},
+		"secondary_window":{"used_percent":100,"limit_window_seconds":18000,"reset_at":1799999999,"reset_after_seconds":60}
+	}}`), now)
+	if errParse != nil || len(windows) != 1 {
+		t.Fatalf("windows = %+v, err = %v", windows, errParse)
+	}
+	assertWindow(t, windows, WindowFiveHour, 100, ptr(now.Add(time.Minute).UnixMilli()), 5)
+}

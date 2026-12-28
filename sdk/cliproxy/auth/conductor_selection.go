@@ -3141,7 +3141,7 @@ func authCoolingSummary(auth *Auth, model string, next time.Time, now time.Time)
 	if !next.IsZero() && next.After(now) {
 		remaining = next.Sub(now).Round(time.Second).String()
 	}
-	return fmt.Sprintf("[%s, reason=%s, remaining=%s]", ident, reason, remaining)
+	return fmt.Sprintf("[%s, reason=%s, remaining=%s]", failureField(auth, ident), failureField(auth, reason), remaining)
 }
 
 func selectorExcludesZeroWeight(selector Selector) bool {

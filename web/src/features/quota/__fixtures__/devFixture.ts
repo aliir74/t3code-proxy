@@ -191,6 +191,9 @@ export function installQuotaHistoryFixture(): void {
       return respond({ status: 'ok' });
     }
     if (method === 'get' && /\/v8\/management\/credentials$/.test(path)) {
+      const accounts = new URLSearchParams(window.location.search).get('accounts');
+      if (accounts === 'error') throw new Error('Account list unavailable ' + 'x'.repeat(80));
+      if (accounts === 'empty') return respond({ files: [] });
       return respond(fixture.credentials);
     }
     const providers = respondProvidersFixture(method, path, config.data);

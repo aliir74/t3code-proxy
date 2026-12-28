@@ -73,7 +73,8 @@ export type CodexQuotaData = {
 
 export const buildCodexQuotaWindows = (
   payload: CodexUsagePayload,
-  t: TFunction
+  t: TFunction,
+  now = Date.now()
 ): CodexQuotaWindow[] => {
   const FIVE_HOUR_SECONDS = 18000;
   const WEEK_SECONDS = 604800;
@@ -113,17 +114,31 @@ export const buildCodexQuotaWindows = (
     allowed?: boolean
   ) => {
     if (!window) return;
+    const absolute = resolveResetMs([window.reset_at, window.resetAt]);
+    const countdown = parseOffsetSecondsToMs(
+      window.reset_after_seconds ?? window.resetAfterSeconds,
+      now
+    );
+    const seconds =
+      getWindowSeconds(window) ??
+      (id === WINDOW_META.codeFiveHour.id
+        ? FIVE_HOUR_SECONDS
+        : id === WINDOW_META.codeWeekly.id
+          ? WEEK_SECONDS
+          : null);
+    // A stale server clock can put the absolute deadline behind this reading.
     const resetAtMs =
-      resolveResetMs([window.reset_at, window.resetAt]) ??
-      parseOffsetSecondsToMs(window.reset_after_seconds ?? window.resetAfterSeconds, Date.now());
+      (absolute === null || absolute <= now) &&
+      countdown !== null &&
+      (seconds === null || countdown - now <= (seconds + 86400) * 1000)
+        ? countdown
+        : absolute;
     const resetLabel = resetAtMs === null ? '-' : formatInstantShort(resetAtMs);
     const counter = window.used_percent ?? window.usedPercent;
     const isLimitReached = limitReached === true || allowed === false;
     const usedPercent =
       counter == null && isLimitReached && resetAtMs !== null ? 100 : normalizeUsedPercent(counter);
-    const periodHours = periodHoursFromSeconds(
-      window.limit_window_seconds ?? window.limitWindowSeconds
-    );
+    const periodHours = periodHoursFromSeconds(seconds);
     windows.push({
       id,
       label,

@@ -2036,7 +2036,7 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 									state.credentialQuotaPropagated = true
 								}
 							}
-						case 408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526:
+						case 408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529:
 							state.NextRetryAfter = recoverableFailureRetryAfterWithHint(now, result.RetryAfter, disableCooling)
 							state.Unavailable = !state.NextRetryAfter.IsZero()
 						default:
@@ -3241,10 +3241,12 @@ func shouldSkipCredentialCooldown(err *Error) bool {
 // isConnectionLifecycleError reports transport/session lifecycle failures that must
 // not cool credentials: client cancellation and WebSocket/HTTP/2 close/EOF disconnects.
 func isConnectionLifecycleError(err error) bool {
-	if err == nil {
+	// A local WebSocket gateway wraps a typed close in a synthetic 502.
+	// Other HTTP rejections take precedence over a disconnect in the cause.
+	status := statusCodeFromError(err)
+	if err == nil || (status != 0 && status != http.StatusBadGateway) {
 		return false
 	}
-	// Typed WebSocket close codes are an unambiguous connection lifecycle signal.
 	var closeErr *websocket.CloseError
 	if errors.As(err, &closeErr) && closeErr != nil {
 		switch closeErr.Code {
@@ -3252,11 +3254,7 @@ func isConnectionLifecycleError(err error) bool {
 			return true
 		}
 	}
-	// Credential/auth/quota statuses must never be reclassified from response text.
-	if statusCodeFromError(err) != 0 {
-		return false
-	}
-	if isConfiguredTLSHandshakeTimeoutError(err) {
+	if status != 0 || isConfiguredTLSHandshakeTimeoutError(err) {
 		return false
 	}
 	// Client abort and request-scoped timeouts are not credential faults.
@@ -3318,11 +3316,14 @@ func isHTTP2ClosedConnectionMessage(lower string) bool {
 // neither error, so each error in the chain is compared with net/http's own text; wrappers
 // and upstream response bodies that merely quote it do not match.
 func isHTTP2ConnectionLostError(err error) bool {
+	if statusCodeFromError(err) != 0 {
+		return false
+	}
 	for ; err != nil; err = errors.Unwrap(err) {
 		message := err.Error()
 		if message == "http2: client connection lost" ||
 			strings.HasPrefix(message, "http2: server sent GOAWAY and closed the connection;") && strings.Contains(message, "ErrCode=ENHANCE_YOUR_CALM") {
-			return statusCodeFromError(err) == 0
+			return true
 		}
 	}
 	return false
@@ -4466,7 +4467,7 @@ func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Durati
 			}
 			auth.Quota.NextRecoverAt = next
 			auth.NextRetryAfter = next
-		case 408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526:
+		case 408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529:
 			auth.StatusMessage = "transient upstream error"
 			auth.NextRetryAfter = recoverableFailureRetryAfterWithHint(now, retryAfter, disableCooling)
 			auth.Unavailable = !auth.NextRetryAfter.IsZero()

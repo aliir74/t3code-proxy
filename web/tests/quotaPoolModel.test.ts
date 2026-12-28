@@ -387,6 +387,8 @@ describe('pool view', () => {
 
 describe('helpers', () => {
   test('nextResetAfter rolls a past reset forward by whole periods', () => {
+    expect(nextResetAfter(-1, 5, NOW)).toBeNull();
+    expect(nextResetAfter(0, 168, NOW)).toBeNull();
     expect(nextResetAfter(NOW + H, 5, NOW)).toBe(NOW + H);
     expect(nextResetAfter(NOW - H, 5, NOW)).toBe(NOW + 4 * H);
     expect(nextResetAfter(NOW - H, null, NOW)).toBeNull();

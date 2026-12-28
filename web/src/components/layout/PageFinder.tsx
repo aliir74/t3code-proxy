@@ -45,7 +45,7 @@ export function PageFinder({ groups, collapsed, mac, onNavigate }: Props) {
         event.altKey ||
         event.shiftKey ||
         event.key.toLowerCase() !== 'k' ||
-        document.querySelector('[role="dialog"],dialog[open]')
+        document.querySelector('dialog[open], [role="dialog"]:not(.app-sidebar)')
       )
         return;
       event.preventDefault();
@@ -141,8 +141,12 @@ export function PageFinder({ groups, collapsed, mac, onNavigate }: Props) {
               <small>{page.path}</small>
             </button>
           ))}
-          {!pages.length && <p role="status">{t('sidebar.no_pages')}</p>}
         </div>
+        {!pages.length && (
+          <p className={styles.empty} role="status">
+            {t('sidebar.no_pages')}
+          </p>
+        )}
       </dialog>
     </>
   );

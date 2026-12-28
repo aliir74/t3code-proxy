@@ -38,7 +38,7 @@ var shortWindowReadings = struct {
 // older reading never replaces a newer one.
 func ObserveShortWindowUsage(authID string, observedAt time.Time, usedPercent float64, resetAt time.Time) {
 	authID = strings.TrimSpace(authID)
-	if authID == "" || observedAt.IsZero() || math.IsNaN(usedPercent) || math.IsInf(usedPercent, 0) {
+	if authID == "" || observedAt.IsZero() || usedPercent < 0 || math.IsNaN(usedPercent) || math.IsInf(usedPercent, 0) {
 		return
 	}
 	shortWindowReadings.Lock()
@@ -70,10 +70,10 @@ func shortWindowFor(auth *Auth, now time.Time) (shortWindowReading, bool) {
 			return
 		}
 		if reading.resetAt.IsZero() {
-			if now.Sub(reading.observedAt) > shortWindowLength {
+			if now.Sub(reading.observedAt) >= shortWindowLength {
 				return
 			}
-		} else if !reading.resetAt.After(now) {
+		} else if !reading.resetAt.After(now) || reading.resetAt.Sub(reading.observedAt) > shortWindowLength+24*time.Hour {
 			return
 		}
 		if !found || reading.observedAt.After(best.observedAt) {
@@ -123,11 +123,11 @@ func shortWindowFromSignals(provider string, quota QuotaState) (shortWindowReadi
 				continue
 			}
 			used, errUsed := strconv.ParseFloat(signal(prefix+"Used-Percent"), 64)
-			if errUsed != nil || math.IsNaN(used) || math.IsInf(used, 0) {
+			if errUsed != nil || used < 0 || math.IsNaN(used) || math.IsInf(used, 0) {
 				continue
 			}
 			reading := shortWindowReading{observedAt: quota.ObservedAt, usedPercent: used}
-			if reading.resetAt = parseResetInstant(signal(prefix + "Reset-At")); !reading.resetAt.IsZero() {
+			if reading.resetAt = parseResetInstant(signal(prefix + "Reset-At")); reading.resetAt.After(quota.ObservedAt) {
 				return reading, true
 			}
 			if after, errAfter := strconv.ParseFloat(signal(prefix+"Reset-After-Seconds"), 64); errAfter == nil && after > 0 && after <= shortWindowLength.Seconds() {

@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, PropsWithChildren, ReactNode } from 'react';
+import type { ButtonHTMLAttributes, PropsWithChildren, ReactNode, Ref } from 'react';
 
 /**
  * Button variants. `danger` is kept as an alias of `destructive` for older
@@ -66,6 +66,7 @@ export interface IconButtonProps extends Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
   'aria-label' | 'children'
 > {
+  ref?: Ref<HTMLButtonElement>;
   /** Accessible name; also used as the native tooltip unless `title` is set. */
   'aria-label': string;
   icon: ReactNode;

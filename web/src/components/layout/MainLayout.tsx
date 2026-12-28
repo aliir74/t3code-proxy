@@ -48,6 +48,18 @@ export function MainLayout() {
   const sidebar = useSidebarState();
   const navigation = useNavigation();
   const mainRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLButtonElement>(null);
+  const drawerPath = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (sidebar.drawerOpen) {
+      drawerPath.current = pathname;
+    } else if (drawerPath.current !== null) {
+      const target =
+        drawerPath.current === pathname ? menuRef.current : document.getElementById('main-content');
+      target?.focus({ preventScroll: true });
+      drawerPath.current = null;
+    }
+  }, [pathname, sidebar.drawerOpen]);
   const fill = isFillRoute(pathname);
   const isPluginPage = pathname.startsWith('/plugin-pages');
   const attempt = useReopenFailedPage(pathname);
@@ -68,6 +80,7 @@ export function MainLayout() {
     >
       <a
         className="skip-link"
+        inert={sidebar.drawerOpen || undefined}
         href="#main-content"
         onClick={(event) => {
           // The hash belongs to the router. Move keyboard focus without navigating.
@@ -97,7 +110,11 @@ export function MainLayout() {
         inert={(sidebar.isMobile && sidebar.drawerOpen) || undefined}
       >
         {sidebar.isMobile ? (
-          <MobileTopBar drawerOpen={sidebar.drawerOpen} onOpenDrawer={sidebar.openDrawer} />
+          <MobileTopBar
+            menuRef={menuRef}
+            drawerOpen={sidebar.drawerOpen}
+            onOpenDrawer={sidebar.openDrawer}
+          />
         ) : null}
         <main
           id="main-content"

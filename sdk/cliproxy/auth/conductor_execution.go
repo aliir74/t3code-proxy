@@ -2099,16 +2099,17 @@ func debugLogAuthSelection(entry *log.Entry, auth *Auth, provider string, model 
 		return
 	}
 	accountType, accountInfo := auth.AccountInfo()
-	proxyInfo := auth.ProxyInfo()
+	model = failureField(auth, model)
+	proxyInfo := failureField(auth, auth.ProxyInfo())
 	suffix := ""
 	if proxyInfo != "" {
 		suffix = " " + proxyInfo
 	}
 	switch accountType {
 	case "api_key":
-		entry.Debugf("Use API key %s for model %s%s", util.HideAPIKey(accountInfo), model, suffix)
+		entry.Debugf("Use API key fingerprint %s for model %s%s", stableAuthIndex(accountInfo), model, suffix)
 	case "oauth":
-		ident := formatOauthIdentity(auth, provider, accountInfo)
+		ident := failureField(auth, formatOauthIdentity(auth, provider, accountInfo))
 		entry.Debugf("Use OAuth %s for model %s%s", ident, model, suffix)
 	}
 }
@@ -2151,7 +2152,7 @@ func formatAuthIdentity(auth *Auth, provider string) string {
 	accountType, accountInfo := auth.AccountInfo()
 	switch accountType {
 	case "api_key":
-		return fmt.Sprintf("api_key=%s", util.HideAPIKey(accountInfo))
+		return fmt.Sprintf("api_key_fingerprint=%s", stableAuthIndex(accountInfo))
 	case "oauth":
 		return formatOauthIdentity(auth, provider, accountInfo)
 	default:
@@ -2177,17 +2178,17 @@ func warnLogHomeCredentialFailure(ctx context.Context, operation, provider strin
 		provider = strings.TrimSpace(auth.Provider)
 	}
 	fields := log.Fields{
-		"auth":      formatAuthIdentity(auth, provider),
+		"auth":      failureField(auth, formatAuthIdentity(auth, provider)),
 		"operation": operation,
-		"provider":  provider,
+		"provider":  failureField(auth, provider),
 	}
 	if statusCode := statusCodeFromError(err); statusCode != 0 {
 		fields["status"] = statusCode
 	}
-	logEntryWithRequestID(ctx).WithFields(fields).Warnf("Home credential operation failed: err=%s", safeErrorDiagnosticForLog(err))
+	logEntryWithRequestID(ctx).WithFields(fields).Warnf("Home credential operation failed: err=%s", safeErrorDiagnosticForLog(auth, err))
 }
 
-func safeErrorDiagnosticForLog(err error) string {
+func safeErrorDiagnosticForLog(auth *Auth, err error) string {
 	if err == nil {
 		return ""
 	}
@@ -2198,10 +2199,10 @@ func safeErrorDiagnosticForLog(err error) string {
 	var diagnosticErr logDiagnosticError
 	if errors.As(err, &diagnosticErr) && diagnosticErr != nil {
 		if markedDiagnostic := strings.TrimSpace(diagnosticErr.LogDiagnostic()); markedDiagnostic != "" {
-			diagnostic = markedDiagnostic
+			diagnostic = logging.DropDiagnosticAssignments(markedDiagnostic)
 		}
 	}
-	return logging.SafeDiagnosticForLog(diagnostic)
+	return logging.SafeDiagnosticForLog(failureField(auth, diagnostic))
 }
 
 func warnLogUpstreamFailure(ctx context.Context, entry *log.Entry, provider, model string, auth *Auth, duration time.Duration, err error) {
@@ -2224,8 +2225,9 @@ func warnLogUpstreamFailure(ctx context.Context, entry *log.Entry, provider, mod
 			entry = log.NewEntry(log.StandardLogger())
 		}
 	}
-	authIdent := formatAuthIdentity(auth, provider)
-	errSummary := safeErrorDiagnosticForLog(err)
+	provider, model = failureField(auth, provider), failureField(auth, model)
+	authIdent := failureField(auth, formatAuthIdentity(auth, provider))
+	errSummary := safeErrorDiagnosticForLog(auth, err)
 	duration = duration.Round(time.Millisecond)
 	if statusCode := statusCodeFromError(err); statusCode != 0 {
 		entry.Warnf("%3d | %13v | upstream execution failed: provider=%s model=%s auth=%s err=%s", statusCode, duration, provider, model, authIdent, errSummary)

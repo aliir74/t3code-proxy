@@ -113,8 +113,8 @@
     color: var(--muted-foreground);
     font: var(--text-xs) var(--font-mono);
   }
-  p {
-    padding: var(--space-4);
-    color: var(--muted-foreground);
-  }
+}
+.empty {
+  padding: 0 var(--space-4) var(--space-4);
+  color: var(--muted-foreground);
 }

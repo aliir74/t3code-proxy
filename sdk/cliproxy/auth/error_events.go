@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	baseauth "github.com/rune-oai/t3code-proxy/internal/auth"
+	"github.com/rune-oai/t3code-proxy/internal/logging"
 	"github.com/rune-oai/t3code-proxy/internal/redisqueue"
 )
 
@@ -58,6 +60,28 @@ func (m *Manager) publishErrorEvent(result Result, authSnapshot *Auth) {
 	redisqueue.EnqueueError(payload)
 }
 
+// failureField checks the complete field before truncating it. A provider may
+// echo an opaque credential without a header name or recognizable prefix.
+func failureField(auth *Auth, raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return ""
+	}
+	if auth != nil {
+		baseauth.MetadataMu.RLock()
+		secrets := []string{authAttribute(auth, AttributeAPIKey), accessTokenForFingerprint(auth),
+			authMetadataStringLocked(auth, "refresh_token"), authMetadataStringLocked(auth, "id_token"),
+			authMetadataStringLocked(auth, "api_key")}
+		baseauth.MetadataMu.RUnlock()
+		for _, secret := range secrets {
+			if secret != "" && strings.Contains(value, secret) {
+				return "[REDACTED]"
+			}
+		}
+	}
+	return logging.RedactDiagnosticLine(value)
+}
+
 func buildErrorEventPayload(result Result, authSnapshot *Auth) ([]byte, bool) {
 	if authSnapshot == nil || result.Success {
 		return nil, false
@@ -65,16 +89,16 @@ func buildErrorEventPayload(result Result, authSnapshot *Auth) ([]byte, bool) {
 	authSnapshot.EnsureIndex()
 	event := errorEvent{
 		Timestamp:  time.Now(),
-		Provider:   strings.TrimSpace(result.Provider),
-		Model:      strings.TrimSpace(result.Model),
-		AuthID:     strings.TrimSpace(result.AuthID),
-		AuthIndex:  strings.TrimSpace(authSnapshot.Index),
+		Provider:   failureField(authSnapshot, result.Provider),
+		Model:      failureField(authSnapshot, result.Model),
+		AuthID:     failureField(authSnapshot, result.AuthID),
+		AuthIndex:  failureField(authSnapshot, authSnapshot.Index),
 		StatusCode: errorEventStatusCode(result.Error),
-		Body:       errorEventBody(result.Error),
+		Body:       failureField(authSnapshot, errorEventBody(result.Error)),
 		AuthStatus: buildErrorEventAuthStatus(result.Model, authSnapshot),
 	}
 	if result.Error != nil {
-		event.Code = strings.TrimSpace(result.Error.Code)
+		event.Code = failureField(authSnapshot, result.Error.Code)
 		event.Retryable = result.Error.Retryable
 	}
 	payload, errMarshal := json.Marshal(event)
@@ -87,11 +111,11 @@ func buildErrorEventPayload(result Result, authSnapshot *Auth) ([]byte, bool) {
 func buildErrorEventAuthStatus(model string, authSnapshot *Auth) errorEventAuthStatus {
 	status := errorEventAuthStatus{
 		Status:         authSnapshot.Status,
-		StatusMessage:  strings.TrimSpace(authSnapshot.StatusMessage),
+		StatusMessage:  failureField(authSnapshot, authSnapshot.StatusMessage),
 		Disabled:       authSnapshot.Disabled,
 		Unavailable:    authSnapshot.Unavailable,
 		NextRetryAfter: timePtrIfSet(authSnapshot.NextRetryAfter),
-		Quota:          errorEventQuotaStatusFrom(authSnapshot.Quota),
+		Quota:          errorEventQuotaStatusFrom(authSnapshot, authSnapshot.Quota),
 	}
 	if modelState := errorEventModelStatusFrom(model, authSnapshot); modelState != nil {
 		status.Model = modelState
@@ -109,22 +133,22 @@ func errorEventModelStatusFrom(model string, authSnapshot *Auth) *errorEventMode
 		return nil
 	}
 	return &errorEventModelStatus{
-		Name:           model,
+		Name:           failureField(authSnapshot, model),
 		Status:         state.Status,
-		StatusMessage:  strings.TrimSpace(state.StatusMessage),
+		StatusMessage:  failureField(authSnapshot, state.StatusMessage),
 		Unavailable:    state.Unavailable,
 		NextRetryAfter: timePtrIfSet(state.NextRetryAfter),
-		Quota:          errorEventQuotaStatusFrom(state.Quota),
+		Quota:          errorEventQuotaStatusFrom(authSnapshot, state.Quota),
 	}
 }
 
-func errorEventQuotaStatusFrom(quota QuotaState) *errorEventQuotaStatus {
+func errorEventQuotaStatusFrom(authSnapshot *Auth, quota QuotaState) *errorEventQuotaStatus {
 	if !quota.Exceeded && strings.TrimSpace(quota.Reason) == "" && quota.NextRecoverAt.IsZero() && quota.BackoffLevel == 0 {
 		return nil
 	}
 	return &errorEventQuotaStatus{
 		Exceeded:      quota.Exceeded,
-		Reason:        strings.TrimSpace(quota.Reason),
+		Reason:        failureField(authSnapshot, quota.Reason),
 		NextRecoverAt: timePtrIfSet(quota.NextRecoverAt),
 		BackoffLevel:  quota.BackoffLevel,
 	}

@@ -129,3 +129,67 @@ func TestUsageOnlyProvidersWithoutReadingsKeepRoundRobin(t *testing.T) {
 		t.Fatalf("counts = %v", counts)
 	}
 }
+
+func TestGoverningWindowResetBoundaries(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	a := &Auth{ID: t.Name(), Provider: "claude"}
+	t.Cleanup(func() { ForgetQuotaWindows(a.ID) })
+	ObserveQuotaWindows(a.ID, now.Add(-time.Minute), []QuotaWindow{
+		{Key: "five_hour", Period: shortWindowLength, UsedPercent: 100, ResetAt: now.Add(time.Hour)},
+		{Key: "seven_day", Period: 168 * time.Hour, UsedPercent: 100, ResetAt: now.Add(24 * time.Hour)},
+	})
+	a.Quota = QuotaState{ObservedAt: now, Signals: map[string]string{
+		"Anthropic-Ratelimit-Unified-7d_opus-Status": "rejected",
+		"Anthropic-Ratelimit-Unified-7d_opus-Reset":  "1800007200",
+	}}
+	for _, offset := range []time.Duration{0, time.Hour, 2 * time.Hour, 24*time.Hour - time.Nanosecond} {
+		s, ok := governingQuotaWindowFor(a, "claude-opus", now.Add(offset))
+		if !ok || !s.exhausted || !s.reset.Equal(now.Add(24*time.Hour)) {
+			t.Errorf("after %s: got %+v, want last exhausted reset", offset, s)
+		}
+	}
+	if _, ok := governingQuotaWindowFor(a, "claude-opus", now.Add(24*time.Hour)); ok {
+		t.Error("expired weekly cap still governs")
+	}
+}
+
+func TestPassiveHeadroomRequiresCurrentCounter(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	a := &Auth{ID: t.Name(), Provider: "codex"}
+	t.Cleanup(func() { ForgetQuotaWindows(a.ID) })
+	ObserveQuotaWindows(a.ID, now.Add(-time.Minute), []QuotaWindow{
+		{Key: "five_hour", Period: shortWindowLength, UsedPercent: 100, ResetAt: now.Add(time.Hour)},
+	})
+	for _, tc := range []struct {
+		used     string
+		observed time.Time
+		spent    bool
+	}{
+		{"-1", now, true}, {"0", now.Add(time.Second), true}, {"0", now, false},
+	} {
+		a.Quota = QuotaState{ObservedAt: tc.observed, Signals: map[string]string{
+			"X-Codex-Primary-Window-Minutes": "300", "X-Codex-Primary-Used-Percent": tc.used,
+		}}
+		s, ok := observedGoverningWindow(a, "gpt", now)
+		if !ok || s.exhausted != tc.spent {
+			t.Errorf("%+v: got %+v", tc, s)
+		}
+	}
+}
+
+func TestShortWindowUnknownDeadlineExpiresAtBoundary(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	a := &Auth{ID: t.Name(), Provider: "codex"}
+	t.Cleanup(func() { ForgetShortWindowUsage(a.ID) })
+	ObserveShortWindowUsage(a.ID, now, 100, time.Time{})
+	if _, ok := shortWindowFor(a, now.Add(shortWindowLength-time.Nanosecond)); !ok {
+		t.Fatal("expired early")
+	}
+	if _, ok := shortWindowFor(a, now.Add(shortWindowLength)); ok {
+		t.Fatal("expired counter still current")
+	}
+	ObserveShortWindowUsage(a.ID, now, 100, now.Add(7*24*time.Hour))
+	if _, ok := shortWindowFor(a, now); ok {
+		t.Fatal("weekly deadline accepted as short window")
+	}
+}
