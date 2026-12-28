@@ -257,6 +257,27 @@ func kimiWindow(raw ojson.Result, period float64, now time.Time) (Window, bool) 
 	return Window{UsedPercent: clampedPercent(used / cap * 100), ResetsAt: reset, PeriodHours: period}, true
 }
 
+// RemainingFraction normalizes provider fractions and whole percentages for
+// both history and management probes. Zero and overdrawn (negative) buckets are
+// exhausted; more than 100% has no meaning and is rejected.
+func RemainingFraction(raw ojson.Result) (float64, bool) {
+	percent := false
+	if raw.Type == ojson.String {
+		if value, found := strings.CutSuffix(strings.TrimSpace(raw.String()), "%"); found {
+			raw = ojson.Result{Type: ojson.String, Str: value}
+			percent = true
+		}
+	}
+	value, ok := number(raw)
+	if !ok || value > 100 {
+		return 0, false
+	}
+	if percent || value > 1 {
+		value /= 100
+	}
+	return math.Max(0, value), true
+}
+
 func parseQuotaGroups(body []byte, modelScoped bool) (map[string]Window, error) {
 	root, err := usageRoot(body)
 	if err != nil {
@@ -267,15 +288,10 @@ func parseQuotaGroups(body []byte, modelScoped bool) (map[string]Window, error) 
 		name := firstString(group.Get("displayName"), group.Get("display_name"))
 		groupID := indexedKey(name, groupIndex)
 		for bucketIndex, bucket := range group.Get("buckets").Array() {
-			remaining, ok := number(firstExisting(bucket.Get("remainingFraction"), bucket.Get("remaining_fraction")))
+			remaining, ok := RemainingFraction(firstExisting(bucket.Get("remainingFraction"), bucket.Get("remaining_fraction")))
 			if !ok {
 				continue
 			}
-			// The panel also accepts percentages in remainingFraction.
-			if remaining > 1 && remaining <= 100 {
-				remaining /= 100
-			}
-			remaining = math.Max(0, math.Min(1, remaining))
 			window := firstString(bucket.Get("window"))
 			period := 0.0
 			switch strings.ToLower(strings.TrimSpace(window)) {

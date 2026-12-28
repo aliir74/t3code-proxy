@@ -298,3 +298,17 @@ func TestQuotaErrorsKeepGoogleReasonCode(t *testing.T) {
 		}
 	}
 }
+
+func TestQuotaGroupRemainingFractions(t *testing.T) {
+	for raw, want := range map[string]float64{`0`: 100, `1`: 0, `"1%"`: 99, `70`: 30, `"70%"`: 30, `-1`: 100, `"-5%"`: 100, `101`: -1, `"%"`: -1, `null`: -1} {
+		got, err := parseQuotaGroups([]byte(`{"groups":[{"buckets":[{"window":"weekly","remainingFraction":`+raw+`}]}]}`), false)
+		if err != nil || (want < 0 && len(got) != 0) || (want >= 0 && len(got) != 1) {
+			t.Errorf("remaining %s: %+v, %v", raw, got, err)
+		}
+		for _, w := range got {
+			if diff := w.UsedPercent - want; diff < -1e-9 || diff > 1e-9 {
+				t.Errorf("remaining %s: used %v want %v", raw, w.UsedPercent, want)
+			}
+		}
+	}
+}
