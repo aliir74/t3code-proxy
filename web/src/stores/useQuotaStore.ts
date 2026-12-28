@@ -4,6 +4,7 @@
 
 import { create } from 'zustand';
 import { getQuotaCacheFileName } from '@/utils/quota/identity';
+import { hubNow } from '@/utils/time/sharedClock';
 import type {
   AntigravityQuotaState,
   ClaudeQuotaState,
@@ -83,7 +84,7 @@ function readsAfter(
   const edit = () => (out === reads ? (out = { ...reads }) : out);
   Object.entries(next).forEach(([key, quota]) => {
     if (quota.status === 'success' && quota !== previous[key]) {
-      edit()[quotaReadKey(type, key)] = { quota, at: Date.now() };
+      edit()[quotaReadKey(type, key)] = { quota, at: hubNow() };
     }
   });
   Object.keys(previous).forEach((key) => {

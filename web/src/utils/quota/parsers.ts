@@ -40,18 +40,12 @@ export function normalizeUsedPercent(value: unknown): number | null {
   return used !== null && used >= 0 ? used : null;
 }
 
+/** Remaining share from 0 to 1. Same rules as `RemainingFraction` in internal/quotahistory. */
 export function normalizeQuotaFraction(value: unknown): number | null {
-  const normalized = normalizeNumberValue(value);
-  if (normalized !== null) return normalized;
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!trimmed) return null;
-    if (trimmed.endsWith('%')) {
-      const parsed = Number(trimmed.slice(0, -1));
-      return Number.isFinite(parsed) ? parsed / 100 : null;
-    }
-  }
-  return null;
+  const percent = typeof value === 'string' && value.trim().endsWith('%');
+  const parsed = normalizeNumberValue(percent ? value.trim().slice(0, -1) : value);
+  if (parsed === null || parsed > 100) return null;
+  return Math.max(0, percent || parsed > 1 ? parsed / 100 : parsed);
 }
 
 export function normalizePlanType(value: unknown): string | null {

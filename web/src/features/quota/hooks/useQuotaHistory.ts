@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient, quotaHistoryApi, type QuotaHistory } from '@/services/api';
+import { hubNow, syncHubClock } from '@/utils/time/sharedClock';
 import { HOUR_MS } from '../poolModel';
 
 export const QUOTA_HISTORY_POLL_MS = 60_000;
@@ -40,10 +41,21 @@ export function useQuotaHistory(spanStart: number, active: boolean) {
     const revision = apiClient.getConnectionRevision();
     const isCurrent = () =>
       requestId === requestRef.current && revision === apiClient.getConnectionRevision();
-    const now = Date.now();
-    try {
+    const readNow = async () => {
+      const sentAt = Date.now();
+      const now = hubNow();
       const history = await read(Math.min(spanStart, now - LOOKBACK_MS), now);
+      return { history, sentAt, receivedAt: Date.now() };
+    };
+    try {
+      const first = await readNow();
       if (!isCurrent()) return;
+      let { history } = first;
+      if (syncHubClock(history.now, first.sentAt, first.receivedAt) && history.enabled) {
+        // The device clock was off, so the range above may miss the newest samples.
+        ({ history } = await readNow());
+        if (!isCurrent()) return;
+      }
       setState({
         history,
         status: history.enabled ? 'ready' : 'unavailable',

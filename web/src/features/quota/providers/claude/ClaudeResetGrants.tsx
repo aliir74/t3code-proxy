@@ -25,7 +25,8 @@ const claimKey = (file: AuthFileItem) =>
   JSON.stringify([file.name, normalizeAuthIndex(file.auth_index ?? file.authIndex)]);
 
 /** The account's last claim got no answer, and the same claim can still be sent again. */
-export const hasUnansweredClaim = (file: AuthFileItem, now: number): boolean => {
+/** Claims are stamped with the device clock, not the hub time `useNow` returns. */
+export const hasUnansweredClaim = (file: AuthFileItem, now = Date.now()): boolean => {
   const claim = resetGrantOperations.inspect(claimKey(file));
   return claim !== undefined && !claim.code && now - claim.createdAt < RETRY_WINDOW_MS;
 };
@@ -98,7 +99,7 @@ export function useClaudeResetGrants(
   const pending = operation && !operation.code ? operation : undefined;
   const grants = [...(status?.grants ?? [])];
   if (pending && !grants.some((grant) => grant.id === pending.grantId)) grants.push(pending.grant);
-  const expired = Boolean(pending && now - pending.createdAt >= RETRY_WINDOW_MS);
+  const expired = Boolean(pending && !hasUnansweredClaim(file));
   const blocked = !enabled || disabled || !sessionActive || !authIndex || busy || expired;
   const canRedeemGrant = (grantId: unknown) =>
     !blocked && canChooseResetGrant(status, pending?.grantId, grantId, now);
