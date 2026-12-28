@@ -175,3 +175,54 @@ describe('early weekly refills', () => {
     expect(view.burnEstimate.ticks).toBe(5);
   });
 });
+
+test('manual polls capture two off-grid refills and the intervening drain', () => {
+  const minute = H / 60;
+  const history = normalizeQuotaHistory({
+    interval_seconds: 600,
+    accounts: [{ auth_index: 'a', provider: 'codex' }],
+    samples: [
+      [9, 80],
+      [7, 2],
+      [4, 60],
+      [2, 5],
+    ].map(([ago, used]) => ({
+      t: now - ago * minute,
+      auth_index: 'a',
+      windows: { seven_day: { used_percent: used, period_hours: 168, resets_at: original } },
+    })),
+  });
+  const view = buildPoolView(history, options);
+  const events = [now - 7 * minute, now - 2 * minute];
+  expect(view.jumps.filter((j) => !j.projected).map((j) => j.t)).toEqual(events);
+  expect(buildResetLanes(history, { now })[0].observed.map((r) => r.at)).toEqual(events);
+  expect(view.current).toBe(95);
+});
+
+test('corrupt timestamps, duplicate accounts and implausible periods cannot inflate a pool', () => {
+  const account = { auth_index: 'a', provider: 'codex' };
+  const history = normalizeQuotaHistory(
+    {
+      now: 1e30,
+      accounts: [null, account, account, { auth_index: 'b', provider: 'constructor' }],
+      samples: [0, -1, 1e25, 'invalid', now].map((t) => ({
+        t,
+        auth_index: 'a',
+        windows: {
+          seven_day: { used_percent: 70, period_hours: 1e-10, resets_at: now + H },
+          five_hour: { used_percent: -1, period_hours: 5 },
+        },
+      })),
+    },
+    now
+  );
+  expect(history.now).toBe(now);
+  expect(history.accounts).toHaveLength(1);
+  expect(history.samples).toHaveLength(1);
+  expect(history.samples[0].windows.five_hour.usedPercent).toBeNull();
+  const view = buildPoolView(history, { ...options, futureUsage: 'none' });
+  expect(view.current).toBe(30);
+  expect(view.max).toBe(100);
+  expect(view.projected.length).toBeLessThan(1000);
+  expect(view.projected.at(-1)?.value).toBe(100);
+});

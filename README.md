@@ -43,11 +43,12 @@ one hub URL. Your provider credentials stay on the hub. For remote machines, use
 network such as Tailscale.
 
 - **Route new conversations.** If two eligible accounts reset on Tuesday and Friday, the
-  default hub configuration prefers Tuesday's account. [Session affinity](docs/routing.md)
+  installer's hub configuration prefers Tuesday's account. [Session affinity](docs/routing.md)
   keeps later turns on the same account while it remains eligible and the binding is active.
 - **Check your pace.** In **Overview → Charts**, switch between remaining quota and hourly
   drain. Compare short and weekly windows. Use **Resets** to see the next refill per account.
-  [Forecasts](docs/quota-history.md) depend on recorded usage and provider data.
+  [Forecasts](docs/quota-history.md#how-to-read-a-forecast) use recent readings and up to
+  seven days of history. **Collecting data** means the panel needs more readings.
 - **See limits in T3 Code.** Add the hub as a [usage provider](docs/t3code.md#add-the-hub-as-a-usage-provider)
   to see supported accounts under **Usage → Limits**. This is separate from routing requests.
 
@@ -68,7 +69,9 @@ bun run dev --host 127.0.0.1 --port 5173 --strictPort
 
 Open the [sample dashboard](http://127.0.0.1:5173/?fixture=quota-history#/quota).
 Select **Charts**, then compare the **1h** and **6h** estimates. Choose **Chart options**
-to see how the forecast changes if usage doubles.
+to see how the forecast changes if usage doubles. Tab to a chart and use the arrow keys to
+inspect individual readings. Try the [live-only demo](http://127.0.0.1:5173/?fixture=quota-history&history=off#/quota)
+to see the panel without recorded history.
 
 ## Install the hub
 
@@ -97,6 +100,10 @@ sh install.sh --no-service
 3. [Connect a provider](docs/setup.md#5-connect-a-provider). Open **Connect** in the panel
    for client settings. For Codex in T3 Code, select **Use existing CLI** on the machine
    that runs the thread.
+
+The installer enables [quota history](docs/quota-history.md#turn-it-on) and
+[soonest-reset-first routing](docs/routing.md#soonest-reset-first). If you write your own
+config and omit those settings, the recorder stays off and the hub uses round-robin.
 
 Keep the panel private. The management secret grants administrative access.
 See the [setup guide](docs/setup.md) for Windows, background services, and remote access.

@@ -441,6 +441,11 @@
 }
 
 @container (max-width: 310px) {
+  .focusValue {
+    flex-direction: column;
+    gap: 0;
+  }
+
   .tabTotal {
     display: none;
   }

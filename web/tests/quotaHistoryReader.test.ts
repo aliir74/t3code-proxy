@@ -454,3 +454,13 @@ test('any order of events equals a full read', async () => {
   }
   expect(small).toBeGreaterThan(100);
 });
+
+test('a malformed success cannot discard the last good history or masquerade as disabled', async () => {
+  await poll();
+  for (const body of [null, '<html>', {}, { enabled: true, accounts: [], samples: {} }]) {
+    transport = async () => body;
+    await expect(read(now - WEEK, now)).rejects.toThrow('Invalid quota history response');
+  }
+  transport = async (answer) => answer;
+  expect((await poll()).requests).toHaveLength(1);
+});

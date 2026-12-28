@@ -73,7 +73,7 @@ func claudeWindow(raw ojson.Result, key string) (Window, bool) {
 		return Window{}, false
 	}
 	used, ok := number(raw.Get("utilization"))
-	if !ok {
+	if !ok || used < 0 {
 		return Window{}, false
 	}
 	period := 168.0
@@ -94,7 +94,7 @@ func claudeFableLimit(limits ojson.Result) (Window, bool) {
 		if kind != "weekly_scoped" || (model != "fable" && model != "fable 5") {
 			continue
 		}
-		if _, ok := number(item.Get("percent")); !ok {
+		if percent, ok := number(item.Get("percent")); !ok || percent < 0 {
 			continue
 		}
 		candidate := item
@@ -189,7 +189,12 @@ func ParseCodexUsage(body []byte, now time.Time) (map[string]Window, string, err
 		if !raw.IsObject() {
 			continue
 		}
-		seconds, hasSeconds := number(firstExisting(raw.Get("limit_window_seconds"), raw.Get("limitWindowSeconds")))
+		duration := firstExisting(raw.Get("limit_window_seconds"), raw.Get("limitWindowSeconds"))
+		seconds, hasSeconds := number(duration)
+		if duration.Exists() && !hasSeconds {
+			// Only a missing duration permits the legacy positional fallback.
+			continue
+		}
 		var id string
 		switch {
 		case hasSeconds && seconds == fiveHourSeconds:
@@ -208,7 +213,11 @@ func ParseCodexUsage(body []byte, now time.Time) (map[string]Window, string, err
 		if _, exists := windows[id]; exists {
 			continue
 		}
-		used, ok := number(firstExisting(raw.Get("used_percent"), raw.Get("usedPercent")))
+		counter := firstExisting(raw.Get("used_percent"), raw.Get("usedPercent"))
+		used, ok := number(counter)
+		if used < 0 || (!ok && counter.Exists()) {
+			continue
+		}
 		if !ok {
 			if !limitReached {
 				continue

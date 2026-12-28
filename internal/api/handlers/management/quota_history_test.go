@@ -226,3 +226,55 @@ func TestQuotaHistoryDoInjectsToken(t *testing.T) {
 		t.Fatal("missing token must fail")
 	}
 }
+
+func TestQuotaHistoryPartialAndInvalidUsage(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{AuthDir: filepath.Join(dir, "auths")}
+	cfg.QuotaHistory = config.QuotaHistoryConfig{Enabled: true}
+	h := NewHandler(cfg, filepath.Join(dir, "config.yaml"), nil)
+	h.quotaHistory.once.Do(func() {
+		h.quotaHistory.rec = quotahistory.NewRecorder(quotahistory.Deps{
+			ListAuths: func() []*coreauth.Auth {
+				return []*coreauth.Auth{
+					{ID: "partial", Index: "partial", Provider: "codex"},
+					{ID: "invalid", Index: "invalid", Provider: "codex"},
+				}
+			},
+			Do: func(_ context.Context, auth *coreauth.Auth, _, _ string, _ map[string]string) (int, []byte, error) {
+				if auth.Index == "partial" {
+					return 200, []byte(`{"rate_limit":{"primary_window":{"used_percent":-1},"secondary_window":{"used_percent":0}}}`), nil
+				}
+				return 200, []byte(`{"error":{"message":"upstream detail"}}`), nil
+			},
+		})
+	})
+	h.ApplyQuotaHistoryConfig(cfg)
+	t.Cleanup(h.CloseQuotaHistory)
+	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set(ConfigV8ContextKey, true) })
+	r.GET("/quota-history", h.GetQuotaHistory)
+	r.POST("/quota-history/refresh", h.RefreshQuotaHistory)
+	if code, body := serve(t, r, http.MethodPost, "/quota-history/refresh"); code != http.StatusOK || body["samples"] != 2.0 {
+		t.Fatalf("refresh = %d %v", code, body)
+	}
+	code, body := serve(t, r, http.MethodGet, "/quota-history")
+	if code != http.StatusOK || len(body["samples"].([]any)) != 2 {
+		t.Fatalf("history = %d %v", code, body)
+	}
+	for _, raw := range body["samples"].([]any) {
+		sample := raw.(map[string]any)
+		windows := sample["windows"].(map[string]any)
+		switch sample["auth_index"] {
+		case "partial":
+			if sample["error"] != "" || len(windows) != 1 || windows["seven_day"].(map[string]any)["used_percent"] != 0.0 {
+				t.Fatalf("partial = %v", sample)
+			}
+		case "invalid":
+			if len(windows) != 0 || sample["error"] != "empty or invalid usage payload" {
+				t.Fatalf("invalid = %v", sample)
+			}
+		default:
+			t.Fatalf("unexpected sample = %v", sample)
+		}
+	}
+}

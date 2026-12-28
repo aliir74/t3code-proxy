@@ -558,10 +558,7 @@ export function QuotaPage() {
     [t]
   );
 
-  const showHistoryHint =
-    pooledProviders.length > 0 &&
-    !historyReady &&
-    (quotaHistory.status === 'unavailable' || quotaHistory.status === 'error');
+  const showHistoryHint = quotaHistory.status === 'unavailable' && !quotaHistory.error;
 
   const handleSaveWeights = useCallback(
     async (provider: PoolProvider, changes: Record<string, number | null>) => {
@@ -626,23 +623,30 @@ export function QuotaPage() {
   const pendingRefreshRef = useRef<number | null>(null);
   const prevLoadingRef = useRef(loading);
 
-  // Refresh all: have the hub sample once now, then reload the file list; when it settles
-  // (loading falling edge), batch-load the pooled credentials and the current page's quota,
-  // and finally reload the history.
+  const refreshHistory = useCallback(async () => {
+    try {
+      await quotaHistoryApi.refresh();
+    } catch (err) {
+      if (sessionGeneration !== useQuotaStore.getState().cacheGeneration) return;
+      // A disabled recorder returns 409. Live reads still work.
+      if ((err as { status?: number } | null)?.status !== 409) {
+        showNotification(t('quota_pool.poll_failed'), 'warning');
+      }
+    }
+    if (sessionGeneration === useQuotaStore.getState().cacheGeneration) await refetchHistory();
+  }, [refetchHistory, sessionGeneration, showNotification, t]);
+
   const handleRefreshAll = useCallback(() => {
     if (disableControls) return;
     pendingRefreshRef.current = sessionGeneration;
     void reloadOrder();
     void refreshBankedResets();
-    void quotaHistoryApi
-      .refresh()
-      .catch(() => undefined)
-      .then(() => refetchHistory());
+    void refreshHistory();
     void loadFiles();
   }, [
     disableControls,
     loadFiles,
-    refetchHistory,
+    refreshHistory,
     refreshBankedResets,
     reloadOrder,
     sessionGeneration,
@@ -816,12 +820,9 @@ export function QuotaPage() {
   const reloadAfterReset = useCallback(
     (entry: QuotaFileEntry) => {
       void loadQuota([entry]);
-      void quotaHistoryApi
-        .refresh()
-        .catch(() => undefined)
-        .then(() => refetchHistory());
+      void refreshHistory();
     },
-    [loadQuota, refetchHistory]
+    [loadQuota, refreshHistory]
   );
 
   const confirmUseReset = useCallback(
@@ -940,9 +941,13 @@ export function QuotaPage() {
   };
 
   const accountTotal = entries.length + historyOnlyTotal;
+  const waitingForHistory = historyActive && quotaHistory.status === 'loading' && !error;
+  const historyWarning = quotaHistory.error
+    ? t(historyReady ? 'quota_pool.history_stale' : 'quota_pool.history_error')
+    : '';
   const description =
     accountTotal === 0
-      ? loading
+      ? loading || waitingForHistory
         ? t('quota_overview.summary_loading')
         : t('quota_overview.summary_none')
       : [
@@ -968,7 +973,7 @@ export function QuotaPage() {
     }),
   ];
 
-  const firstLoad = loading && entries.length === 0;
+  const firstLoad = (loading || waitingForHistory) && entries.length === 0;
   const poolLoading = quotaHistory.status === 'loading' && !historyReady;
   // The first-load placeholder takes the shape the page had last visit: tab row,
   // view switch and the first pool's height, so nothing moves when data arrives.
@@ -989,7 +994,7 @@ export function QuotaPage() {
     !firstLoad && !poolLoading && view !== 'resets',
     { selector: ':scope > section' }
   );
-  const noAccounts = !loading && !error && accountTotal === 0;
+  const noAccounts = !firstLoad && !error && !historyWarning && accountTotal === 0;
   const isSearchEmpty = !loading && stockTabEntries.length > 0 && filteredEntries.length === 0;
   const showViews = pooledProviders.length > 0;
   // Accounts without a renewing window have nothing on the calendar; they list under the pools.
@@ -1043,7 +1048,11 @@ export function QuotaPage() {
     <div ref={pageRef} className={`${styles.page} ${showEmails ? '' : styles.hideEmails}`}>
       <PageHeader
         title={t('quota_overview.title')}
-        description={description}
+        description={
+          <span role="status" title={historyWarning || description}>
+            {historyWarning || description}
+          </span>
+        }
         singleLineDescription
         actions={
           <>
@@ -1122,11 +1131,7 @@ export function QuotaPage() {
 
       {showViews && showHistoryHint && (
         <p className={styles.historyHint}>
-          {quotaHistory.status === 'error' ? (
-            t('quota_pool.history_error', { message: quotaHistory.error })
-          ) : (
-            <Trans i18nKey="quota_pool.history_hint" components={{ code: <code /> }} />
-          )}
+          <Trans i18nKey="quota_pool.history_hint" components={{ code: <code /> }} />
         </p>
       )}
 

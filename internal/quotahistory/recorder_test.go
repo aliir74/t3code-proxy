@@ -370,3 +370,33 @@ func TestDownsampleFrequentRefillsStayBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestRecorderUnusableCounters(t *testing.T) {
+	for _, tc := range []struct {
+		provider, body string
+		partial        bool
+	}{
+		{"codex", `{"rate_limit":{"primary_window":{"limit_window_seconds":"bad","used_percent":0}}}`, false},
+		{"codex", `{"rate_limit":{"primary_window":{"used_percent":-1}}}`, false},
+		{"codex", `{"rate_limit":{"primary_window":{"used_percent":"invalid"},"secondary_window":{"used_percent":42}}}`, true},
+		{"claude", `{"five_hour":{"utilization":-2},"seven_day":{"utilization":42}}`, true},
+		{"claude", `{"error":{"message":"provider detail"}}`, false},
+	} {
+		auth := &coreauth.Auth{ID: "test-counter", Index: "test-counter", Provider: tc.provider}
+		t.Cleanup(func() { coreauth.ForgetQuotaWindows(auth.ID) })
+		r := NewRecorder(Deps{Do: func(_ context.Context, _ *coreauth.Auth, _, url string, _ map[string]string) (int, []byte, error) {
+			if url == ClaudeProfileURL {
+				return 404, nil, nil
+			}
+			return 200, []byte(tc.body), nil
+		}})
+		got := r.sample(context.Background(), auth)
+		if tc.partial {
+			if got.Error != "" || len(got.Windows) != 1 || got.Windows[WindowSevenDay].UsedPercent != 42 {
+				t.Errorf("%s: partial reading = %+v", tc.provider, got)
+			}
+		} else if got.Error != errEmptyPayload.Error() || len(got.Windows) != 0 {
+			t.Errorf("%s: invalid reading = %+v", tc.provider, got)
+		}
+	}
+}

@@ -4,6 +4,13 @@
   position: relative;
   width: 100%;
   min-width: 0;
+  container-type: inline-size;
+
+  &:focus-within {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-md);
+  }
 }
 
 .svg {
@@ -130,6 +137,10 @@
 .tooltip {
   position: absolute;
   z-index: 2;
+  top: var(--space-1);
+  max-width: calc(50% - var(--space-4));
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   padding: 4px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -138,9 +149,16 @@
   font-size: var(--text-sm);
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  white-space: normal;
   pointer-events: none;
   box-shadow: var(--shadow-popover);
+
+  @container (max-width: 559px) {
+    inset-inline: 0;
+    width: fit-content;
+    max-width: 100%;
+    margin-inline: auto;
+  }
 }
 
 .tooltipRow {

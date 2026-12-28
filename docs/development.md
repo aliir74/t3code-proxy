@@ -100,6 +100,22 @@ sharing there, run `go env -w GOFLAGS=-trimpath` once.
 `test/t3code_contract_test.go` pins the three `/v0/management` endpoints T3 Code depends on. If it
 fails, the change breaks T3 Code.
 
+### Quota forecast tests
+
+From the repository root, run the rolling backtests and reset boundary tests with Bun.
+
+```sh
+cd web
+bun test tests/quotaBurnBacktest.test.ts tests/quotaCycles.test.ts tests/quotaEarlyReset.test.ts tests/quotaResetsDst.test.ts
+```
+
+The [synthetic fixture](../web/tests/fixtures/quotaCycles.ts) generates three weeks of
+ten-minute polls for two weighted accounts. It counts work separately so missing polls
+and refills cannot change the expected usage. Each hourly forecast sees only readings
+available at that hour. Tests score provisional estimates too and check coverage and
+mean absolute error separately for busy hours. The thresholds detect regressions in this
+workload. They do not predict accuracy for a particular account.
+
 ## Releases
 
 Releases are cut from a version tag. The version comes from the exact `v*` tag on `HEAD`;

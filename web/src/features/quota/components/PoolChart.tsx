@@ -22,6 +22,7 @@ import { dayStarts, recordedDrainRate, type PoolView, type SeriesPoint } from '.
 import {
   niceCeil,
   formatDayTick,
+  formatMonthDay,
   formatWeekdayTime,
   POOL_UNITS,
   type PoolUnits,
@@ -113,7 +114,8 @@ export function PoolChart({
   const { t } = useTranslation();
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(DEFAULT_WIDTH);
-  const [hoverX, setHoverX] = useState<number | null>(null);
+  const [pointerX, setPointerX] = useState<number | null>(null);
+  const [cursor, setCursor] = useState<number | null>(null);
   const clipId = `${useId().replace(/:/g, '')}-clip`;
 
   // Before paint: the height follows the width (compact under COMPACT_WIDTH), so a
@@ -233,24 +235,58 @@ export function PoolChart({
         item.at !== null && item.at >= spanStart && item.at <= spanEnd
     );
 
-  // Hover lookup: every line's value at the hovered time.
-  const hover = useMemo(() => {
-    if (hoverX === null) return null;
-    const time = spanStart + ((hoverX - plotLeft) / (plotRight - plotLeft)) * span;
-    const projected = time > now;
-    const values = series.map((line) => ({
-      line,
-      value: projected
-        ? valueAt(line.view.projected, time, true)
-        : valueAt(line.view.recorded, time, false),
-    }));
-    return { time, projected, values };
-  }, [hoverX, now, plotLeft, plotRight, series, span, spanStart]);
+  // Native range keys step through real observations, including off-grid
+  // refills. A duplicate timestamp at a vertical jump means the post-reset value.
+  const times = useMemo(() => {
+    const instants = new Set<number>();
+    for (const { view } of series) {
+      for (const point of view.recorded) instants.add(point.t);
+      for (const point of view.projected) instants.add(point.t);
+    }
+    return [...instants].sort((a, b) => a - b);
+  }, [series]);
+  const current = times.findIndex((time) => time >= now);
+  const index = Math.min(cursor ?? (current < 0 ? times.length - 1 : current), times.length - 1);
+  const hoverX = cursor !== null && index >= 0 ? x(times[index]) : pointerX;
+  const time =
+    cursor !== null && index >= 0
+      ? times[index]
+      : hoverX === null
+        ? null
+        : spanStart + ((hoverX - plotLeft) / (plotRight - plotLeft)) * span;
+  const projected = time !== null && time > now;
+  const hoverValues =
+    time === null
+      ? []
+      : series.flatMap((line) => {
+          const value = projected
+            ? valueAt(line.view.projected, time, true)
+            : valueAt(line.view.recorded, time, false);
+          if (value === null) return [];
+          const label = rateView
+            ? units.rate(value)
+            : single
+              ? t('quota_pool.tooltip_left', { value: units.value(value) })
+              : t('quota_pool.tooltip_series_left', {
+                  label: line.label,
+                  value: units.value(value),
+                });
+          return [{ line, value, label }];
+        });
+  const heading =
+    time === null
+      ? ''
+      : [
+          formatMonthDay(time, locale),
+          formatWeekdayTime(time, locale),
+          t(projected ? 'quota_pool.projected_lower' : 'quota_pool.recorded_lower'),
+        ].join(' · ');
 
   const onPointerMove = (event: PointerEvent<SVGSVGElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const px = event.clientX - rect.left;
-    setHoverX(px < plotLeft || px > plotRight ? null : px);
+    setCursor(null);
+    setPointerX(px < plotLeft || px > plotRight ? null : px);
   };
 
   const yTicks = [0, yMax / 2, yMax];
@@ -274,11 +310,36 @@ export function PoolChart({
     )
     .join('; ');
 
-  const hoverValues = hover?.values.filter((item) => item.value !== null) ?? [];
   const tooltipFlip = hoverX !== null && hoverX > width / 2;
 
   return (
     <div className={styles.wrap} ref={wrapRef} data-focused={focused || undefined}>
+      {times.length > 1 && (
+        <input
+          className="sr-only"
+          type="range"
+          min={0}
+          max={times.length - 1}
+          value={index}
+          aria-label={t('quota_pool.inspect_chart', {
+            label: series.map((line) => line.label).join(', '),
+          })}
+          aria-valuetext={
+            cursor === null
+              ? summary
+              : [heading, ...hoverValues.map((item) => item.label)].join(', ')
+          }
+          onFocus={() => setCursor(index)}
+          onChange={(event) => setCursor(event.currentTarget.valueAsNumber)}
+          onBlur={() => setCursor(null)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              setCursor(null);
+              setPointerX(null);
+            }
+          }}
+        />
+      )}
       <svg
         className={styles.svg}
         width={width}
@@ -287,7 +348,7 @@ export function PoolChart({
         role="img"
         aria-label={summary}
         onPointerMove={onPointerMove}
-        onPointerLeave={() => setHoverX(null)}
+        onPointerLeave={() => setPointerX(null)}
       >
         <defs>
           {focused && (
@@ -492,7 +553,7 @@ export function PoolChart({
           </text>
         )}
 
-        {hover && hoverX !== null && (
+        {hoverX !== null && (
           <g pointerEvents="none">
             <line
               className={styles.hoverRule}
@@ -507,7 +568,7 @@ export function PoolChart({
                 className={styles.hoverDot}
                 style={seriesStyle(line.color)}
                 cx={hoverX}
-                cy={y(value as number)}
+                cy={y(value)}
                 r={4}
               />
             ))}
@@ -515,24 +576,20 @@ export function PoolChart({
         )}
       </svg>
 
-      {hover && hoverX !== null && hoverValues.length > 0 && (
+      {hoverX !== null && hoverValues.length > 0 && (
         <div
           className={styles.tooltip}
           style={
-            tooltipFlip
-              ? { right: width - hoverX + 12, top: plotTop - 30 }
-              : { left: hoverX + 12, top: plotTop - 30 }
+            compact
+              ? undefined
+              : tooltipFlip
+                ? { right: width - hoverX + 12 }
+                : { left: hoverX + 12 }
           }
-          role="status"
+          aria-hidden="true"
         >
-          <div>
-            {formatWeekdayTime(hover.time, locale)}
-            {' · '}
-            {hover.projected
-              ? t('quota_pool.projected_lower', { defaultValue: 'projected' })
-              : t('quota_pool.recorded_lower', { defaultValue: 'recorded' })}
-          </div>
-          {hoverValues.map(({ line, value }) => (
+          <div>{heading}</div>
+          {hoverValues.map(({ line, label }) => (
             <div key={line.key} className={styles.tooltipRow}>
               {!single && (
                 <span
@@ -541,18 +598,7 @@ export function PoolChart({
                   aria-hidden="true"
                 />
               )}
-              {rateView
-                ? units.rate(value as number)
-                : single
-                  ? t('quota_pool.tooltip_left', {
-                      defaultValue: '{{value}} left',
-                      value: units.value(value as number),
-                    })
-                  : t('quota_pool.tooltip_series_left', {
-                      defaultValue: '{{label}}: {{value}} left',
-                      label: line.label,
-                      value: units.value(value as number),
-                    })}
+              {label}
             </div>
           ))}
         </div>

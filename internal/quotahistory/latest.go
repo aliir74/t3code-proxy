@@ -3,7 +3,6 @@ package quotahistory
 import (
 	"cmp"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"runtime/debug"
@@ -42,8 +41,8 @@ func (s *Store) latest(since map[string]int64, until int64) (found map[string]re
 			if _, wanted := pending[string(k[8:])]; !wanted {
 				continue
 			}
-			var rec record
-			if errUnmarshal := json.Unmarshal(v, &rec); errUnmarshal != nil || rec.Error != "" {
+			rec, ok := decodeRecord(k, v)
+			if !ok || rec.Error != "" {
 				continue
 			}
 			found[rec.AuthIndex] = rec

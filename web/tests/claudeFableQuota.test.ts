@@ -274,3 +274,18 @@ describe('Claude Fable quota', () => {
     ]);
   });
 });
+
+test('invalid counters cannot mask a valid scoped limit or show a full window', () => {
+  const scope = { model: { display_name: 'Fable' } };
+  const windows = buildClaudeQuotaWindows(
+    {
+      five_hour: { utilization: -5 },
+      limits: [
+        { kind: 'weekly_scoped', scope, is_active: true, percent: -1 },
+        { kind: 'weekly_scoped', scope, percent: 45 },
+      ],
+    },
+    t
+  );
+  expect(windows.map((w) => w.usedPercent)).toEqual([null, 45]);
+});

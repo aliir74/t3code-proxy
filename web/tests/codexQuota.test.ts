@@ -257,3 +257,29 @@ describe('Codex live subscription renewal', () => {
     expect(quota.subscriptionActiveUntil).toBe('2026-09-03T13:27:01Z');
   });
 });
+
+test('only missing durations use positional fallback and invalid counters stay unknown', () => {
+  for (const duration of [-1, 0, 'invalid', 86400]) {
+    const windows = buildCodexQuotaWindows(
+      {
+        rate_limit: {
+          primary_window: { limit_window_seconds: duration, used_percent: 0 },
+          secondary_window: { used_percent: 35 },
+        },
+      },
+      t
+    );
+    expect(windows).toMatchObject([{ id: 'weekly', usedPercent: 35 }]);
+  }
+  const windows = buildCodexQuotaWindows(
+    {
+      rate_limit: {
+        limit_reached: true,
+        primary_window: { used_percent: -1, reset_after_seconds: 120 },
+        secondary_window: { reset_after_seconds: 300 },
+      },
+    },
+    t
+  );
+  expect(windows.map((w) => w.usedPercent)).toEqual([null, 100]);
+});
