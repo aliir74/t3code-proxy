@@ -65,6 +65,7 @@ type Handler struct {
 	siwcCommitMu            sync.Mutex
 	pluginLoginSaveMu       sync.Mutex
 	quotaHistory            quotaHistoryState
+	clientUsage             clientUsageState
 }
 
 type configReloadSnapshot struct {

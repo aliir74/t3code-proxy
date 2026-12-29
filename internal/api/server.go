@@ -272,6 +272,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	}
 	s.localPassword = optionState.localPassword
 	s.mgmt.ApplyQuotaHistoryConfig(cfg)
+	s.mgmt.ApplyClientUsageConfig(cfg)
 
 	// Home heartbeat gate: when home is enabled, block all endpoints with 503 until the
 	// subscribe-config heartbeat connection is healthy.
@@ -520,6 +521,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	}
 	if s.mgmt != nil {
 		s.mgmt.CloseQuotaHistory()
+		s.mgmt.CloseClientUsage()
 	}
 	if s.tunnelHub != nil {
 		s.tunnelHub.Close()

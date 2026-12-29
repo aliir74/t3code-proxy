@@ -243,6 +243,7 @@ export function useNavigation() {
       id: 'observe',
       items: [
         link('/dashboard', 'dashboard', IconSidebarActivity),
+        link('/clients', 'clients', IconSidebarAccounts),
         link('/ai-providers', 'ai_providers', IconSidebarProviders),
         link('/logs', 'logs', IconSidebarLogs),
       ],
