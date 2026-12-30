@@ -290,8 +290,12 @@ base_url = "https://<hub>.<tailnet>.ts.net:8317/v1"
 wire_api = "responses"
 requires_openai_auth = false
 supports_websockets = true
+supports_standalone_web_search = true
 experimental_bearer_token = "<access key>"
 ```
+
+For native image tools, sign in locally with the same ChatGPT account the hub uses. See the
+[Codex model provider settings](t3code.md#codex).
 
 `supports_websockets = true` lets Codex use the WebSocket transport through the hub, which is
 noticeably faster than plain HTTP streaming. The Codex account needs no setting: see

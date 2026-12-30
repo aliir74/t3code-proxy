@@ -190,7 +190,7 @@ func TestAccessAdapterSkipsDisabledImageRoutes(t *testing.T) {
 			return pluginapi.FrontendAuthResponse{Authenticated: true, Principal: "k"}, nil
 		},
 	})
-	for _, path := range []string{"/v1/images/generations", "/v1/images/edits"} {
+	for _, path := range []string{"/v1/images/generations", "/v1/images/edits", "/provider/codex/v1/images/generations", "/provider/codex/v1/images/edits"} {
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(compressed))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Content-Encoding", "zstd")
@@ -453,5 +453,22 @@ func TestFrontendAuthRequestBodySkipsCloneForRPCProvider(t *testing.T) {
 
 	if gotNil := frontendAuthRequestBody(rpcProvider, nil); gotNil != nil {
 		t.Fatalf("frontendAuthRequestBody(nil) = %v, want nil", gotNil)
+	}
+}
+
+func TestAccessAdapterScopedBodies(t *testing.T) {
+	plain := []byte(`{"model":"gpt-image-2","prompt":"lemon"}`)
+	compressed := zstdCompress(t, plain)
+	for _, suffix := range []string{"images/generations", "images/edits", "responses", "responses/compact", "messages", "messages/count_tokens", "chat/completions", "completions"} {
+		path := "/provider/codex/v1/" + suffix
+		seen, calls, _, errAuth := authenticateWithBody(context.Background(), t, http.MethodPost, path, compressed, "zstd", 0)
+		if errAuth != nil || calls != 1 || seen.Path != path || !bytes.Equal(seen.DecodedBody, plain) {
+			t.Fatalf("%s: decoded %q, path %q, err %v", path, seen.DecodedBody, seen.Path, errAuth)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/provider/codex/v1/images/edits", nil)
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+	if handlerDecodesBody(req) {
+		t.Fatal("multipart edits must remain raw")
 	}
 }

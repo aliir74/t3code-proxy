@@ -89,7 +89,7 @@ describe('snippets', () => {
     expect(buildCurlCheck({ hub: HUB, key: '' })).toContain(KEY_PLACEHOLDER);
   });
 
-  test('Codex config declares the provider with /v1 and websockets', () => {
+  test('Codex config declares /v1, websockets and standalone search', () => {
     const toml = buildCodexConfig({ hub: HUB, key: 'sk-abc' });
     expect(toml).toBe(
       [
@@ -101,6 +101,7 @@ describe('snippets', () => {
         'wire_api = "responses"',
         'requires_openai_auth = false',
         'supports_websockets = true',
+        'supports_standalone_web_search = true',
         'experimental_bearer_token = "sk-abc"',
       ].join('\n')
     );

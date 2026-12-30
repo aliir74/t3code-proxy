@@ -72,26 +72,45 @@ Point the machine's Codex at the hub in `~/.codex/config.toml` as in the setup g
 choose **Use existing CLI** for Codex. That option reads `config.toml`. **Continue with ChatGPT**
 signs in directly and does not go through the hub.
 
-Codex signed in with a hub access key downloads a model list only when its provider names one
+Codex using a hub access key downloads a model list only when its provider names one
 with `model_catalog_url`. Without it Codex offers only its built-in list, so models the hub gains
 later (a new GPT release) never appear. Point `model_catalog_url` at the hub:
 
 ```toml
 model_provider = "hub"
 
+[shell_environment_policy]
+exclude = ["T3_HUB_KEY"]
+
 [model_providers.hub]
 name = "t3code-proxy hub"
 base_url = "https://<hub>.<tailnet>.ts.net:8317/provider/codex/v1"
 model_catalog_url = "https://<hub>.<tailnet>.ts.net:8317/provider/codex/v1/models"
 wire_api = "responses"
-requires_openai_auth = true
+env_key = "T3_HUB_KEY"
+requires_openai_auth = false
 supports_websockets = true
+supports_standalone_web_search = true
 ```
+
+Set `T3_HUB_KEY` in the environment that starts Codex. On macOS, T3 Code opened from Finder
+does not inherit exports from your terminal. Use a Codex launcher that loads the key from
+a private file and exports it before starting Codex. Merge the exclusion with any existing
+shell exclusions. Keep the key mandatory in both modes. Codex uses it for the hub's catalog,
+Responses, standalone search and image requests.
+
+For Codex 0.180.0 with a real ChatGPT login, set `requires_openai_auth = true` **alongside**
+`env_key` only when the local account and the intended upstream account match. Check the login
+with `codex login status`. Codex checks the local plan, feature policy and model capabilities
+before offering native image generation. An access key alone cannot supply that login. The hub
+still selects the upstream credential, so this option cannot pin an account in a pool.
+ChatGPT apps keep their own login and permissions. For key-only clients, use the hub's
+Images API if enabled. Search respects the client's web search setting in either mode.
 
 Codex then reads the catalog from the hub with the same access key, keeps it for five minutes and
 refreshes it on its own, so nothing has to run on a timer. Do not also set `model_catalog_json`:
 a fixed catalog file replaces the live one. `/provider/codex/v1` lists only the Codex accounts'
-models and serves everything Codex calls (Responses over HTTP and WebSocket, compaction, search).
+models and serves everything Codex calls (Responses over HTTP and WebSocket, compaction, search, image generation and edits).
 Keep `supports_websockets = true`: with it and session affinity, only what is new in each turn is uploaded.
 The Codex account itself needs no setting ([details](providers.md#codex-over-websockets)).
 

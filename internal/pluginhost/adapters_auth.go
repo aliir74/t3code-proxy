@@ -79,6 +79,20 @@ func decodeAuthBody(body []byte, encoding string, limit int64) ([]byte, error) {
 	return body, nil
 }
 
+// Match scoped aliases to the same body reader without changing the path seen by the plugin.
+func authBodyPath(path string) string {
+	if rest, ok := strings.CutPrefix(path, "/provider/"); ok {
+		if provider, suffix, found := strings.Cut(rest, "/"); found && provider != "" {
+			switch suffix {
+			case "v1/images/generations", "v1/images/edits", "v1/chat/completions", "v1/completions",
+				"v1/responses", "v1/responses/compact", "v1/messages", "v1/messages/count_tokens":
+				return "/" + suffix
+			}
+		}
+	}
+	return path
+}
+
 // handlerDecodesBody reports whether the route's handler reads the body through
 // handlers.ReadRequestBody. Other handlers read the raw bytes, and a plugin judging a
 // decoded body there could approve a model the handler never runs. Only POST is decoded:
@@ -88,7 +102,7 @@ func handlerDecodesBody(r *http.Request) bool {
 	if r.Method != http.MethodPost {
 		return false
 	}
-	switch r.URL.Path {
+	switch authBodyPath(r.URL.Path) {
 	case "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/responses/compact",
 		"/backend-api/codex/responses", "/backend-api/codex/responses/compact",
 		"/v1/messages", "/v1/messages/count_tokens",
@@ -258,7 +272,7 @@ func (a *accessAdapter) Authenticate(ctx context.Context, r *http.Request) (resu
 		}
 		cfg := a.host.currentRuntimeConfig()
 		// With image generation disabled the image handlers answer 404 before reading the body.
-		imagesOff := cfg != nil && cfg.DisableImageGeneration == config.DisableImageGenerationAll && strings.HasPrefix(r.URL.Path, "/v1/images/")
+		imagesOff := cfg != nil && cfg.DisableImageGeneration == config.DisableImageGenerationAll && strings.HasPrefix(authBodyPath(r.URL.Path), "/v1/images/")
 		if encoding := strings.TrimSpace(headers.Get("Content-Encoding")); encoding != "" && !strings.EqualFold(encoding, "identity") && strings.Count(encoding, ",") < maxAuthContentCodings && !imagesOff && handlerDecodesBody(r) {
 			// Decoding runs before authentication, so it is bounded; a slot is held until the plugin call finishes.
 			var releaseSlot func()
