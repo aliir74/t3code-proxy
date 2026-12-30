@@ -5,6 +5,7 @@
  * history the pool chart uses.
  */
 
+import type { AccountStatusKind } from '@/features/authFiles/accountRow';
 import { orderedAccounts } from './accountOrder';
 import type { QuotaBudget, QuotaHistory, QuotaHistorySample } from '@/services/api';
 import { claudePlanIncludesFable } from '@/utils/quota/claudePlans';
@@ -38,6 +39,7 @@ export interface PoolAccountInput {
   label: string;
   plan: string | null;
   disabled: boolean;
+  accountStatus?: AccountStatusKind;
   /** A live read failed for this account (from the quota cache). */
   liveError?: string;
   signIn?: 'soon' | 'required';

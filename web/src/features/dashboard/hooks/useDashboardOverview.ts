@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useDeviceNow } from '@/hooks/useNow';
+import { resolveAccountStatus } from '@/features/authFiles/accountRow';
+import { providerTraffic } from '../utils';
 import { authFilesApi } from '@/services/api';
 import { useAuthStore, useConfigStore, useModelsStore } from '@/stores';
 import { useApiKeysForModels } from '@/hooks/useApiKeysForModels';
@@ -76,15 +79,15 @@ const buildTrafficWindow = (bucketGroups: RecentRequestBucket[][]): TrafficWindo
 
 interface ProviderAccumulator {
   credentials: number;
-  success: number;
-  failure: number;
+  active: number;
+  accounts: number;
   bucketGroups: RecentRequestBucket[][];
 }
 
 const createAccumulator = (): ProviderAccumulator => ({
   credentials: 0,
-  success: 0,
-  failure: 0,
+  active: 0,
+  accounts: 0,
   bucketGroups: [],
 });
 
@@ -120,7 +123,11 @@ export function useDashboardOverview() {
   const connected = connectionStatus === 'connected';
   const resolveApiKeysForModels = useApiKeysForModels();
 
-  const { usageByProvider, refreshRecentRequests } = useProviderRecentRequests({
+  const {
+    usageByProvider,
+    refreshRecentRequests,
+    isLoading: usageLoading,
+  } = useProviderRecentRequests({
     enabled: connected,
   });
 
@@ -172,6 +179,11 @@ export function useDashboardOverview() {
 
   const providerKeyCounts = useMemo(() => (config ? getProviderKeyCounts(config) : null), [config]);
 
+  const deviceNow = useDeviceNow();
+  const accounts = useMemo(
+    () => authFiles?.map((file) => ({ file, status: resolveAccountStatus(file, deviceNow).kind })),
+    [authFiles, deviceNow]
+  );
   const { traffic, providers } = useMemo(() => {
     const accumulators = new Map<string, ProviderAccumulator>();
     const allBucketGroups: RecentRequestBucket[][] = [];
@@ -191,8 +203,6 @@ export function useDashboardOverview() {
         const [, fingerprint] = compositeKey.split('|');
         if (fingerprint) usageKeyFingerprints.add(fingerprint);
         accumulator.credentials += 1;
-        accumulator.success += entry.success;
-        accumulator.failure += entry.failed;
         if (entry.recentRequests.length > 0) {
           accumulator.bucketGroups.push(entry.recentRequests);
           allBucketGroups.push(entry.recentRequests);
@@ -200,7 +210,10 @@ export function useDashboardOverview() {
       });
     });
 
-    (authFiles ?? []).forEach((file) => {
+    accounts?.forEach(({ file, status }) => {
+      const accumulator = accumulatorFor(providerIdOfAuthFile(file));
+      accumulator.accounts += 1;
+      if (status === 'active' || status === 'warning') accumulator.active += 1;
       const accountType = String(file.account_type ?? '')
         .trim()
         .toLowerCase();
@@ -214,51 +227,41 @@ export function useDashboardOverview() {
         return;
       }
 
-      const accumulator = accumulatorFor(providerIdOfAuthFile(file));
       const entry = normalizeRecentRequestUsageEntry(file);
       accumulator.credentials += 1;
-      accumulator.success += entry.success;
-      accumulator.failure += entry.failed;
       if (entry.recentRequests.length > 0) {
         accumulator.bucketGroups.push(entry.recentRequests);
         allBucketGroups.push(entry.recentRequests);
       }
     });
 
+    const traffic = buildTrafficWindow(allBucketGroups);
     const providerRows: ProviderTraffic[] = Array.from(accumulators.entries())
-      .map(([id, accumulator]) => {
-        const total = accumulator.success + accumulator.failure;
-        return {
-          id,
-          credentials: accumulator.credentials,
-          success: accumulator.success,
-          failure: accumulator.failure,
-          total,
-          successRate: total > 0 ? (accumulator.success / total) * 100 : null,
-          buckets: mergeRecentRequestBucketGroups(accumulator.bucketGroups),
-        };
-      })
+      .map(([id, { credentials, accounts, active, bucketGroups }]) =>
+        providerTraffic({ id, credentials, accounts, active }, bucketGroups, traffic.buckets.length)
+      )
+      .filter((row) => row.total > 0)
       .sort(
         (a, b) => b.total - a.total || b.credentials - a.credentials || a.id.localeCompare(b.id)
       );
 
     return {
-      traffic: buildTrafficWindow(allBucketGroups),
+      traffic,
       providers: providerRows,
     };
-  }, [usageByProvider, authFiles]);
+  }, [usageByProvider, accounts]);
 
   const credentials = useMemo<CredentialHealth | null>(() => {
-    if (!authFiles) return null;
+    if (!accounts) return null;
 
     let disabled = 0;
     let unavailable = 0;
     const countsByType = new Map<string, number>();
 
-    authFiles.forEach((file) => {
-      if (file.disabled) {
+    accounts.forEach(({ file, status }) => {
+      if (status === 'disabled') {
         disabled += 1;
-      } else if (file.unavailable) {
+      } else if (status === 'error' || status === 'cooling') {
         unavailable += 1;
       }
       const type = providerIdOfAuthFile(file);
@@ -266,15 +269,15 @@ export function useDashboardOverview() {
     });
 
     return {
-      total: authFiles.length,
-      active: authFiles.length - disabled - unavailable,
+      total: accounts.length,
+      active: accounts.length - disabled - unavailable,
       disabled,
       unavailable,
       byType: Array.from(countsByType.entries())
         .map(([type, count]) => ({ type, count }))
         .sort((a, b) => b.count - a.count || a.type.localeCompare(b.type)),
     };
-  }, [authFiles]);
+  }, [accounts]);
 
   const counts = useMemo<DashboardCounts>(
     () => ({
@@ -292,7 +295,10 @@ export function useDashboardOverview() {
     connectionStatus,
     connected,
     /** True until the first account list has arrived or failed. */
-    loading: connected && authFiles === null && !authFilesError,
+    loading:
+      connected &&
+      !authFilesError &&
+      (authFiles === null || (usageLoading && !usageByProvider.size && !traffic.total)),
     error: authFilesError,
     config,
     counts,

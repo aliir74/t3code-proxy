@@ -9,7 +9,7 @@ interface Props {
   groups: NavGroup[];
   collapsed: boolean;
   mac: boolean;
-  onNavigate: () => void;
+  onNavigate?: () => void;
 }
 
 export function PageFinder({ groups, collapsed, mac, onNavigate }: Props) {
@@ -56,7 +56,7 @@ export function PageFinder({ groups, collapsed, mac, onNavigate }: Props) {
   }, []);
   const choose = (path: string) => {
     dialog.current?.close();
-    onNavigate();
+    onNavigate?.();
     navigate(path);
   };
   return (

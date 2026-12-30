@@ -1,5 +1,6 @@
 /**
- * Overview, in three views over the same data:
+ * Overview, in four views over the same data:
+ * - Summary: shared forecast timeline and a searchable cross-provider account list.
  * - Pools: a pooled quota card (chart, stats, per-account table) for every
  *   provider whose windows renew, fed by the hub's recorded history when it
  *   has the provider and by each account's latest live read otherwise. Each
@@ -21,7 +22,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { accountDiagnostic } from '@/utils/accountDiagnostic';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { authFilesApi, quotaHistoryApi, type QuotaHistory } from '@/services/api';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -35,7 +36,8 @@ import { Toolbar } from '@/components/ui/Toolbar';
 import { Select } from '@/components/ui/Select';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { StableLabel } from '@/components/ui/StableLabel';
-import { useNow } from '@/hooks/useNow';
+import { resolveAccountStatus } from '@/features/authFiles/accountRow';
+import { useDeviceNow, useNow } from '@/hooks/useNow';
 import { hubNow } from '@/utils/time/sharedClock';
 import { useAuthStore, useNotificationStore, useQuotaStore, useThemeStore } from '@/stores';
 import type { AuthFileItem, ResolvedTheme } from '@/types';
@@ -49,6 +51,7 @@ import {
   type HistoryAccountDetailProps,
 } from './components/AccountDetail';
 import { claudeSignIns, availableHistory } from './claudeSignIn';
+import { Overview } from './components/Overview';
 import { CapacitySummary } from './components/CapacitySummary';
 import { OtherAccountsTable } from './components/OtherAccountsTable';
 import { PoolAccountsTable } from './components/PoolAccountsTable';
@@ -181,7 +184,13 @@ export function QuotaPage() {
   );
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
-  const [view, setView] = useState<QuotaView>(() => readQuotaUiState()?.view ?? 'pools');
+  const location = useLocation();
+  const [view, setView] = useState<QuotaView>(() =>
+    new URLSearchParams(location.search).has('provider')
+      ? 'summary'
+      : (readQuotaUiState()?.view ?? 'summary')
+  );
+  const summary = view === 'summary';
   const chartsOnly = view === 'charts';
   const [resetsFilter, setResetsFilter] = useState<string>(
     () => readQuotaUiState()?.resetsFilter ?? RESETS_FILTER_ALL
@@ -327,6 +336,7 @@ export function QuotaPage() {
     [entries]
   );
   const now = useNow();
+  const deviceNow = useDeviceNow();
   // null = follow today (Now a quarter into a 14-day span).
   const [pinnedSpan, setPinnedSpan] = useState<PoolSpan | null>(null);
   const span = pinnedSpan ?? defaultPoolSpan(now);
@@ -388,7 +398,8 @@ export function QuotaPage() {
     () => FILTER_ORDER.filter((type) => providerCount(type) > 0),
     [providerCount]
   );
-  const activeTab: QuotaTabId = tab === 'all' || filterTypes.includes(tab) ? tab : 'all';
+  const activeTab: QuotaTabId =
+    !summary && (tab === 'all' || filterTypes.includes(tab)) ? tab : 'all';
   const tabEntries = useMemo(
     () =>
       isHistoryOnlyProvider(activeTab) ? [] : filterEntriesByTab(entries, activeTab as QuotaTabId),
@@ -749,6 +760,7 @@ export function QuotaPage() {
               label: entry.file.email || entry.file.name,
               plan: liveReads.get(historyAuthIndex(entry.file))?.plan ?? null,
               disabled: Boolean(entry.file.disabled),
+              accountStatus: resolveAccountStatus(entry.file, deviceNow).kind,
               signIn: signIns.get(historyAuthIndex(entry.file)),
               liveError:
                 quota?.status === 'error' ? ((quota as { error?: string }).error ?? '') : '',
@@ -782,6 +794,7 @@ export function QuotaPage() {
     return { rowsByProvider: out, summaryWindows };
   }, [
     effectiveWeightsFor,
+    deviceNow,
     entries,
     liveReads,
     now,
@@ -894,7 +907,7 @@ export function QuotaPage() {
         label,
         reading: row.windows[key] ?? null,
         // The Fable limit has no column.
-        inTable: key !== ROW_WINDOW_KEYS.scopedWeekly && !listsLimitsByGroup(provider),
+        inTable: !summary && key !== ROW_WINDOW_KEYS.scopedWeekly && !listsLimitsByGroup(provider),
       })),
       plan: row.plan ? formatPlanName(row.plan) : '',
       lastReadAt: row.lastReadAt,
@@ -1003,7 +1016,8 @@ export function QuotaPage() {
   const isSearchEmpty = !loading && stockTabEntries.length > 0 && filteredEntries.length === 0;
   const showViews = pooledProviders.length > 0;
   // Accounts without a renewing window have nothing on the calendar; they list under the pools.
-  const showStockSection = stockTabEntries.length > 0 && (view === 'pools' || !showViews);
+  const showStockSection =
+    stockTabEntries.length > 0 && (summary || view === 'pools' || !showViews);
   // The current page's accounts, grouped by provider in the page's sort order.
   const stockGroups = pageItems.reduce<{ provider: QuotaProviderType; items: QuotaFileEntry[] }[]>(
     (groups, entry) => {
@@ -1031,6 +1045,7 @@ export function QuotaPage() {
         ariaLabel={t('quota_overview.view_label')}
         size="sm"
         items={[
+          { value: 'summary' as QuotaView, label: t('quota_overview.title') },
           { value: 'pools' as QuotaView, label: t('quota_overview.view_pools') },
           { value: 'charts' as QuotaView, label: t('quota_overview.view_charts') },
           { value: 'resets' as QuotaView, label: t('quota_overview.view_resets') },
@@ -1051,58 +1066,95 @@ export function QuotaPage() {
 
   return (
     <div ref={pageRef} className={`${styles.page} ${showEmails ? '' : styles.hideEmails}`}>
-      <PageHeader
-        title={t('quota_overview.title')}
-        description={
-          <span role="status" title={historyWarning || description}>
-            {historyWarning || description}
-          </span>
-        }
-        singleLineDescription
-        actions={
-          <>
-            <Button variant="ghost" size="sm" aria-pressed={!showEmails} onClick={toggleShowEmails}>
-              <span className={styles.buttonInner}>
-                {showEmails ? (
-                  <IconEyeOff size={16} aria-hidden="true" />
-                ) : (
-                  <IconEye size={16} aria-hidden="true" />
-                )}
-                <StableLabel
-                  labels={[t('quota_management.hide_emails'), t('quota_management.show_emails')]}
-                  active={
-                    showEmails
-                      ? t('quota_management.hide_emails')
-                      : t('quota_management.show_emails')
-                  }
-                />
-              </span>
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={handleRefreshAll}
-              disabled={disableControls}
-              loading={loading || batchLoading}
-            >
-              <span className={styles.buttonInner}>
-                <IconRefreshCw size={16} aria-hidden="true" />
-                {t('quota_overview.refresh')}
-              </span>
-            </Button>
-          </>
-        }
-        tabs={
-          providerTabs || viewSwitch ? (
-            <div className={styles.tabsRow}>
-              <div className={styles.providerTabs} data-provider-tabs>
-                {providerTabs}
+      {summary ? (
+        <>
+          <Overview
+            key={location.search}
+            history={poolHistory}
+            notice={
+              historyWarning ||
+              (showHistoryHint && (
+                <Trans i18nKey="quota_pool.history_hint" components={{ code: <code /> }} />
+              ))
+            }
+            providers={pooledProviders}
+            rows={rowsByProvider}
+            windows={summaryWindows}
+            weights={effectiveWeightsFor}
+            now={now}
+            locale={locale}
+            theme={resolvedTheme}
+            busy={loading || batchLoading || disableControls}
+            loading={firstLoad || waitingForHistory}
+            refresh={handleRefreshAll}
+            showEmails={showEmails}
+            toggleEmails={toggleShowEmails}
+            renderDetail={renderPoolDetail}
+            onView={(next) => {
+              handleTabChange('all');
+              handleViewChange(next);
+            }}
+          />
+        </>
+      ) : (
+        <PageHeader
+          title={t('quota_overview.title')}
+          description={
+            <span role="status" title={historyWarning || description}>
+              {historyWarning || description}
+            </span>
+          }
+          singleLineDescription
+          actions={
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-pressed={!showEmails}
+                onClick={toggleShowEmails}
+              >
+                <span className={styles.buttonInner}>
+                  {showEmails ? (
+                    <IconEyeOff size={16} aria-hidden="true" />
+                  ) : (
+                    <IconEye size={16} aria-hidden="true" />
+                  )}
+                  <StableLabel
+                    labels={[t('quota_management.hide_emails'), t('quota_management.show_emails')]}
+                    active={
+                      showEmails
+                        ? t('quota_management.hide_emails')
+                        : t('quota_management.show_emails')
+                    }
+                  />
+                </span>
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleRefreshAll}
+                disabled={disableControls}
+                loading={loading || batchLoading}
+              >
+                <span className={styles.buttonInner}>
+                  <IconRefreshCw size={16} aria-hidden="true" />
+                  {t('quota_overview.refresh')}
+                </span>
+              </Button>
+            </>
+          }
+          tabs={
+            providerTabs || viewSwitch ? (
+              <div className={styles.tabsRow}>
+                <div className={styles.providerTabs} data-provider-tabs>
+                  {providerTabs}
+                </div>
+                {viewSwitch && <div className={styles.viewSwitch}>{viewSwitch}</div>}
               </div>
-              {viewSwitch && <div className={styles.viewSwitch}>{viewSwitch}</div>}
-            </div>
-          ) : undefined
-        }
-      />
+            ) : undefined
+          }
+        />
+      )}
 
       {error && (
         <div className={`error-box ${styles.listError}`} role="alert">
@@ -1121,7 +1173,7 @@ export function QuotaPage() {
         </div>
       )}
 
-      {firstLoad && (
+      {!summary && firstLoad && (
         <div className={styles.skeletons} aria-busy="true">
           <span className="sr-only">{t('quota_overview.loading')}</span>
           {lastLayout.views && tab === 'all' && view === 'pools' && rememberedSummary && (
@@ -1146,7 +1198,7 @@ export function QuotaPage() {
         />
       )}
 
-      {showViews && showHistoryHint && (
+      {!summary && showViews && showHistoryHint && (
         <p className={styles.historyHint}>
           <Trans i18nKey="quota_pool.history_hint" components={{ code: <code /> }} />
         </p>
@@ -1173,7 +1225,7 @@ export function QuotaPage() {
         />
       )}
 
-      {showViews && view !== 'resets' && (
+      {showViews && !summary && view !== 'resets' && (
         <>
           {!chartsOnly && activeTab === 'all' && pooledProviders.length > 1 && (
             <div ref={summaryRef}>

@@ -6,6 +6,7 @@ import { useReopenFailedPage } from '@/hooks/useReopenFailedPage';
 import { MainRoutes } from '@/router/MainRoutes';
 import { useConfigStore } from '@/stores';
 import { Sidebar } from './Sidebar';
+import { DashboardHeader } from './DashboardHeader';
 import { MobileTopBar } from './MobileTopBar';
 import { useNavigation } from './navigation';
 import { useSidebarState } from './useSidebarState';
@@ -45,7 +46,8 @@ export function MainLayout() {
   const { t } = useTranslation();
   const { pathname } = useLocation();
   const fetchConfig = useConfigStore((state) => state.fetchConfig);
-  const sidebar = useSidebarState();
+  const dashboard = ['/', '/quota', '/dashboard'].includes(pathname);
+  const sidebar = useSidebarState(dashboard);
   const navigation = useNavigation();
   const mainRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
@@ -74,7 +76,7 @@ export function MainLayout() {
 
   return (
     <div
-      className={`app-shell${sidebar.collapsed ? ' sidebar-collapsed' : ''}${
+      className={`app-shell${dashboard ? ' dashboard-shell' : ''}${sidebar.collapsed ? ' sidebar-collapsed' : ''}${
         sidebar.drawerOpen ? ' drawer-open' : ''
       }`}
     >
@@ -91,14 +93,16 @@ export function MainLayout() {
         {t('sidebar.skip_to_content')}
       </a>
 
-      <Sidebar
-        groups={navigation.groups}
-        collapsed={sidebar.collapsed}
-        isMobile={sidebar.isMobile}
-        drawerOpen={sidebar.drawerOpen}
-        onToggleCollapsed={sidebar.toggleCollapsed}
-        onCloseDrawer={sidebar.closeDrawer}
-      />
+      {(!dashboard || sidebar.drawerOpen) && (
+        <Sidebar
+          groups={navigation.groups}
+          collapsed={sidebar.collapsed}
+          isMobile={sidebar.isMobile}
+          drawerOpen={sidebar.drawerOpen}
+          onToggleCollapsed={sidebar.toggleCollapsed}
+          onCloseDrawer={sidebar.closeDrawer}
+        />
+      )}
 
       {sidebar.isMobile && sidebar.drawerOpen ? (
         <div className="sidebar-scrim" aria-hidden="true" onClick={sidebar.closeDrawer} />
@@ -109,7 +113,14 @@ export function MainLayout() {
         className={`app-main${fill ? ' app-main--fill' : ''}`}
         inert={(sidebar.isMobile && sidebar.drawerOpen) || undefined}
       >
-        {sidebar.isMobile ? (
+        {dashboard ? (
+          <DashboardHeader
+            groups={navigation.groups}
+            menuRef={menuRef}
+            drawerOpen={sidebar.drawerOpen}
+            onOpenDrawer={sidebar.openDrawer}
+          />
+        ) : sidebar.isMobile ? (
           <MobileTopBar
             menuRef={menuRef}
             drawerOpen={sidebar.drawerOpen}

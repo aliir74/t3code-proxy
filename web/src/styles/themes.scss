@@ -234,3 +234,32 @@
   --dur-press: var(--duration-fast);
   --dur-hover: var(--duration);
 }
+
+// Overview and Activity share a higher-contrast plot surface and series colours.
+.dashboard-shell {
+  --series-claude: #b74c24;
+  --series-codex: #5252bb;
+  --series-gemini: #07756e;
+  --series-kimi: #9b6b05;
+  --dashboard-link: var(--info-foreground);
+  --dashboard-label: #525967;
+}
+
+[data-theme='dark'] .dashboard-shell {
+  --background: #0c0e12;
+  --foreground: #f1f3f8;
+  --card: #13161c;
+  --sidebar: #101217;
+  --border: #292d36;
+  --border-strong: #383e49;
+  --muted-foreground: #a5adbd;
+  --faint-foreground: #909bad;
+  --accent: #1a1e26;
+  --dashboard-link: #a2bbff;
+  --dashboard-label: #c6cdd9;
+  --series-claude: #ff996e;
+  --series-codex: #a4adff;
+  --series-gemini: #58d5c6;
+  --series-kimi: #e2bd72;
+  --warning-foreground: #ffc276;
+}
