@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import i18n from '@/i18n';
 import type { AuthFileItem, DevinQuotaState } from '@/types';
+import { formatInstantShort } from '@/utils/quota';
 import { readDevinQuotaResponse } from '@/services/api/devinQuota';
 import { DEVIN_CONFIG } from '@/features/quota/providers/devin/data';
 import { DevinQuotaBody } from '@/features/quota/providers/devin/DevinQuotaBody';
@@ -71,9 +72,10 @@ describe('Devin quota UI integration', () => {
     expect(markup).toContain('width:0%');
     expect(markup).toContain('width:80%');
     expect(markup).toContain('Pro');
-    expect(markup).toContain('01/02');
-    expect(markup).toContain('01/08');
-    expect(markup).not.toContain('01/01');
+    const { dailyQuotaResetAtUnix, weeklyQuotaResetAtUnix } = livePayload.userStatus.planStatus;
+    expect(markup).toContain(formatInstantShort(dailyQuotaResetAtUnix * 1000));
+    expect(markup).toContain(formatInstantShort(weeklyQuotaResetAtUnix * 1000));
+    expect(markup).not.toContain(formatInstantShort(observedAtMs));
     expect(markup).not.toContain(classes.quotaMessage);
   });
 
