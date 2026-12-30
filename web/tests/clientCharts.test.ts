@@ -53,6 +53,50 @@ const report: ClientUsageReport = {
   recent: [],
 };
 describe('client usage', () => {
+  test('the header has a readable label for each connection state', () => {
+    for (const status of ['connecting', 'connected', 'disconnected', 'error']) {
+      expect(i18n.exists('common.' + status + '_status')).toBe(true);
+    }
+  });
+  test('only individual client slices have a clickable stroke, including a sole client', () => {
+    const ring = (clients: ClientUsageRow[]) =>
+      render(
+        createElement(UsageCharts, {
+          report: { ...report, clients, daily: [] },
+          chart: clientSeries(clients, 'requests', null),
+          metric: 'requests',
+          selected: null,
+          onSelect: () => {},
+          onMetric: () => {},
+        })
+      );
+    expect(ring([a, b])).toMatch(/<path [^>]*A 50 50 0 1 1 /);
+    expect(ring([a])).toMatch(/<circle [^>]*pointer-events="stroke"/);
+    const grouped = ring(Array.from({ length: 7 }, (_, i) => client(String(i), i + 1)));
+    expect(grouped.match(/<path [^>]*pointer-events="stroke"/g)).toHaveLength(5);
+    expect(grouped).toMatch(/<path [^>]*pointer-events="none"/);
+  });
+  test('token meters use exact counts even when the server rounds to zero or 100 percent', () => {
+    const table = (total: number) => {
+      const clients = [
+        { ...a, total_tokens: total ? total - 1 : 0, share_percent: total ? 100 : 0 },
+        { ...b, total_tokens: total ? 1 : 0, share_percent: 0 },
+      ];
+      return render(
+        createElement(Breakdown, {
+          report: { ...report, clients, summary: { ...report.summary, total_tokens: total } },
+          chart: clientSeries(clients, 'total_tokens', null),
+          selected: null,
+          onSelect: () => {},
+        })
+      );
+    };
+    const tiny = table(10000);
+    expect(tiny).toContain('&lt;0.1%');
+    expect(tiny).toContain('&gt;99.9%');
+    expect(tiny).toContain('width:0.01%');
+    expect(table(0)).not.toContain('0%</div>');
+  });
   test('preserves both partial UTC days, zero days and the selected metric independently of recent events', () => {
     const chart = clientSeries(report.clients, 'requests', null);
     const buckets = usageBuckets(report, chart, 'requests', null);

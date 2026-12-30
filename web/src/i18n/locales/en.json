@@ -26,6 +26,7 @@
     "connecting_status": "Connecting",
     "connected_status": "Connected",
     "disconnected_status": "Disconnected",
+    "error_status": "Connection error",
     "yes": "Yes",
     "no": "No",
     "not_set": "Not set",

@@ -42,11 +42,9 @@ export function ClientsPage() {
   const load = useCallback(
     async (targetRange: RangeKey) => {
       const requestID = ++requestRef.current;
-      if (!connected) {
-        return;
-      }
-      setRefreshing(true);
+      setRefreshing(connected);
       setError(null);
+      if (!connected) return;
       try {
         const next = await clientUsageApi.getUsage(buildQuery(targetRange));
         if (requestID !== requestRef.current) return;
@@ -114,11 +112,11 @@ export function ClientsPage() {
           icon={<IconRefreshCw size={15} />}
           aria-label={t('clients.refresh')}
           disabled={!connected}
-          loading={refreshing}
+          loading={connected && refreshing}
           onClick={refresh}
         />
       </div>
-      {error ? (
+      {connected && error ? (
         <div role="alert" className={s.errorRow}>
           {t('clients.load_failed', { message: error })}
           <Button variant="secondary" size="sm" onClick={refresh}>

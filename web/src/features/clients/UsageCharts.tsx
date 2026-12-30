@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SegmentedControl } from '@/components/ui/Tabs';
 import { IconX } from '@/components/ui/icons';
@@ -19,9 +19,37 @@ interface ChartProps {
 
 const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
+// Give each slice its own hit area, independent of SVG dash hit testing.
+function slicePath(start: number, size: number) {
+  const point = (fraction: number) => {
+    const angle = fraction * 2 * Math.PI;
+    return [60 + 50 * Math.cos(angle), 60 + 50 * Math.sin(angle)].join(' ');
+  };
+  const span = size - Math.min(0.0055, size / 6);
+  return 'M ' + point(start) + ' A 50 50 0 ' + (span > 0.5 ? 1 : 0) + ' 1 ' + point(start + span);
+}
+
 function History({ report, chart, metric, selected }: ChartProps) {
   const { t } = useTranslation();
-  const [focus, setFocus] = useState<number | null>(null);
+  const bars = useRef<HTMLDivElement>(null);
+  const [tip, setTip] = useState<{ index: number; clicked?: boolean } | null>(null);
+  const focus = tip?.index ?? null;
+  const visible = focus !== null;
+  useEffect(() => {
+    if (!visible) return;
+    const outside = (event: PointerEvent) => {
+      if (!bars.current?.contains(event.target as Node)) setTip(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setTip(null);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [visible]);
   const buckets = useMemo(
     () => usageBuckets(report, chart, metric, selected),
     [report, chart, metric, selected]
@@ -41,7 +69,13 @@ function History({ report, chart, metric, selected }: ChartProps) {
             <span>{compact((i * max) / 4)}</span>
           </span>
         ))}
-        <div className={s.bars} onMouseLeave={() => setFocus(null)}>
+        <div
+          ref={bars}
+          className={s.bars}
+          onPointerLeave={(e) => {
+            if (e.pointerType === 'mouse') setTip(null);
+          }}
+        >
           {buckets.map((bucket, i) => {
             const label = dateLabel(bucket);
             const values = bucket.values
@@ -58,13 +92,18 @@ function History({ report, chart, metric, selected }: ChartProps) {
                 key={bucket.from}
                 type="button"
                 aria-label={[label, bucket.total.toLocaleString(), ...values].join(', ')}
-                onFocus={() => setFocus(i)}
-                onBlur={() => setFocus(null)}
-                onMouseEnter={() => setFocus(i)}
-                onClick={() => setFocus(i)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setFocus(null);
+                onFocus={(e) => {
+                  if (e.currentTarget.matches(':focus-visible')) setTip({ index: i });
                 }}
+                onBlur={() => setTip(null)}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') setTip({ index: i });
+                }}
+                onClick={() =>
+                  setTip((prev) =>
+                    prev?.index === i && prev.clicked ? null : { index: i, clicked: true }
+                  )
+                }
                 data-active={focus === i}
               >
                 {bucket.values.map((value, j) =>
@@ -222,24 +261,17 @@ export function UsageCharts(props: ChartProps) {
             <svg viewBox="0 0 120 120">
               {!total && <circle cx="60" cy="60" r="50" stroke="var(--border)" />}
               {segments.map(({ client, value, start, color }, i) => {
-                const size = (100 * value) / total;
-                const gap = segments.length === 1 ? 0 : Math.min(0.55, size / 6);
-                return (
-                  <circle
-                    key={i}
-                    cx="60"
-                    cy="60"
-                    r="50"
-                    pathLength="100"
-                    data-selectable={!!client}
-                    stroke={color}
-                    strokeDasharray={size - gap + ' 100'}
-                    strokeDashoffset={(-100 * start) / total}
-                    opacity={!selected || selected === client ? 1 : 0.24}
-                    onClick={
-                      client ? () => onSelect(client === selected ? null : client) : undefined
-                    }
-                  />
+                const slice = {
+                  'data-selectable': !!client,
+                  pointerEvents: client ? 'stroke' : 'none',
+                  stroke: color,
+                  opacity: !selected || selected === client ? 1 : 0.24,
+                  onClick: client ? () => onSelect(client === selected ? null : client) : undefined,
+                };
+                return segments.length === 1 ? (
+                  <circle key={i} cx="60" cy="60" r="50" {...slice} />
+                ) : (
+                  <path key={i} d={slicePath(start / total, value / total)} {...slice} />
                 );
               })}
             </svg>

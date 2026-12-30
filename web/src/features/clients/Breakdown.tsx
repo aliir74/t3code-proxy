@@ -8,8 +8,8 @@ import type {
   ClientModelUsageRow,
   ClientRecentEvent,
 } from '@/services/api';
-import { formatCompactNumber as compact, formatPercent } from '@/utils/format';
-import type { ClientSeries } from './usage';
+import { formatCompactNumber as compact } from '@/utils/format';
+import { usagePercent, type ClientSeries } from './usage';
 import s from './clients.module.scss';
 
 const timestamp = new Intl.DateTimeFormat(undefined, {
@@ -19,7 +19,10 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
   minute: '2-digit',
 });
 type Detail =
-  ClientUsageReport['summary'] | ClientUsageRow | ClientModelUsageRow | ClientRecentEvent;
+  | ClientUsageReport['summary']
+  | (ClientUsageRow & { tokenShare: string })
+  | ClientModelUsageRow
+  | ClientRecentEvent;
 
 function Details({ row, open, close }: { row: Detail; open: boolean; close: () => void }) {
   const { t } = useTranslation();
@@ -66,7 +69,7 @@ function Details({ row, open, close }: { row: Detail; open: boolean; close: () =
             t('clients.col_last_active'),
             row.last_seen_ms ? timestamp.format(row.last_seen_ms) : '–',
           ],
-          [t('clients.token_share'), formatPercent(row.share_percent)],
+          [t('clients.token_share'), row.tokenShare],
         ]
       : []),
     [t('clients.col_input'), row.input_tokens.toLocaleString()],
@@ -105,7 +108,9 @@ export function Breakdown({ report, selected, chart, onSelect }: Props) {
   const models = report.models.filter(matches);
   const recent = report.recent.filter(matches);
   const maxLatency = recent.reduce((max, r) => Math.max(max, r.latency_ms), 1);
-  const tokens = selected?.total_tokens ?? report.summary.total_tokens;
+  const totalTokens = report.summary.total_tokens;
+  const tokens = selected?.total_tokens ?? totalTokens;
+  const tokenShare = (row: ClientUsageRow) => usagePercent(row.total_tokens, totalTokens);
   const ms = (latency: number) => t('clients.ms_value', { value: latency.toLocaleString() });
   return (
     <>
@@ -154,12 +159,12 @@ export function Breakdown({ report, selected, chart, onSelect }: Props) {
                 <span>
                   <i
                     style={{
-                      width: Math.min(100, row.share_percent) + '%',
+                      width: (totalTokens ? (100 * row.total_tokens) / totalTokens : 0) + '%',
                       background: color(row.key_hash),
                     }}
                   />
                 </span>
-                {formatPercent(row.share_percent)}
+                {tokenShare(row)}
               </div>
               <span className={s.rowTokens}>
                 <span>{row.total_tokens.toLocaleString()}</span>
@@ -173,7 +178,7 @@ export function Breakdown({ report, selected, chart, onSelect }: Props) {
               <button
                 className={s.more}
                 aria-label={t('clients.details', { client: row.label })}
-                onClick={() => setDetail(row)}
+                onClick={() => setDetail({ ...row, tokenShare: tokenShare(row) })}
               >
                 <IconChevronDown size={16} />
               </button>

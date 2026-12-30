@@ -213,13 +213,13 @@
   width: min(210px, 100%);
   z-index: 1;
   background: var(--popover);
-  padding: 10px 13px;
+  padding: 6px 12px;
   border-radius: 8px;
   border: 1px solid var(--border);
   box-shadow: var(--shadow-popover);
   pointer-events: none;
   font-size: 12px;
-  line-height: 21px;
+  line-height: 18px;
   strong,
   div {
     display: flex;
@@ -265,7 +265,7 @@
     fill: none;
     stroke-width: 16;
   }
-  circle[data-selectable='true'] {
+  [data-selectable='true'] {
     cursor: pointer;
   }
   > div {
@@ -399,7 +399,7 @@
 .track {
   display: block;
   flex: none;
-  width: calc(100% - 7ch);
+  width: calc(100% - 7ch - 8px);
   height: 7px;
   background: var(--border);
   border-radius: 2px;
@@ -528,9 +528,6 @@
   .row {
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 1fr 0.65fr 0.5fr 0.85fr 22px;
   }
-  .meter > span {
-    width: calc(100% - 6ch);
-  }
 }
 @media (max-width: 760px) {
   .heading > span {
@@ -595,6 +592,10 @@
   }
   .plot {
     margin-left: 38px;
+  }
+  .tooltip {
+    line-height: 16px;
+    padding-block: 4px;
   }
   .bars time[data-show='false'] {
     display: none;
