@@ -235,12 +235,13 @@
   --dur-hover: var(--duration);
 }
 
-// Overview and Activity share a higher-contrast plot surface and series colours.
+// Dashboard pages share a higher-contrast plot surface and series colours.
 .dashboard-shell {
   --series-claude: #b74c24;
   --series-codex: #5252bb;
   --series-gemini: #07756e;
   --series-kimi: #9b6b05;
+  --series-extra: #a03380;
   --dashboard-link: var(--info-foreground);
   --dashboard-label: #525967;
 }
@@ -261,5 +262,6 @@
   --series-codex: #a4adff;
   --series-gemini: #58d5c6;
   --series-kimi: #e2bd72;
+  --series-extra: #f79ad8;
   --warning-foreground: #ffc276;
 }

@@ -46,7 +46,7 @@ export function MainLayout() {
   const { t } = useTranslation();
   const { pathname } = useLocation();
   const fetchConfig = useConfigStore((state) => state.fetchConfig);
-  const dashboard = ['/', '/quota', '/dashboard'].includes(pathname);
+  const dashboard = ['/', '/quota', '/dashboard', '/clients'].includes(pathname);
   const sidebar = useSidebarState(dashboard);
   const navigation = useNavigation();
   const mainRef = useRef<HTMLDivElement | null>(null);

@@ -555,8 +555,8 @@
     }
   }
 }
-@media (max-width: 1040px) {
-  .dashboard-top nav a:nth-child(n + 3) {
+@media (max-width: 1120px) {
+  .dashboard-top nav a:nth-child(n + 4) {
     display: none;
   }
 }
@@ -599,8 +599,19 @@
     }
   }
 }
-@media (max-width: 370px) {
+@media (max-width: 450px) {
   .dashboard-top nav svg {
     display: none;
+  }
+}
+@media (max-width: 355px) {
+  .dashboard-top {
+    > div,
+    nav {
+      gap: 8px;
+    }
+    .dashboard-menu img {
+      display: none;
+    }
   }
 }
