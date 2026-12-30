@@ -13,6 +13,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	codexmodels "github.com/rune-oai/t3code-proxy/internal/client/codex/models"
 	"github.com/rune-oai/t3code-proxy/internal/config"
 	"github.com/rune-oai/t3code-proxy/internal/home"
 	"github.com/rune-oai/t3code-proxy/internal/registry"
@@ -640,13 +641,11 @@ func codexReasoningMetadata(metadata map[string]any) ([]string, string) {
 }
 
 func normalizeCodexReasoningEffort(effort string) string {
-	effort = strings.ToLower(strings.TrimSpace(effort))
-	switch effort {
-	case "none", "low", "medium", "high", "xhigh", "max", "ultra":
-		return effort
-	default:
+	level := codexmodels.NormalizeReasoningLevel(effort, "")
+	if level == "minimal" {
 		return ""
 	}
+	return level
 }
 
 func codexServiceTierIDs(metadata map[string]any) []string {

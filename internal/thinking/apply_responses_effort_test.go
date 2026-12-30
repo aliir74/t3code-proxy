@@ -138,3 +138,18 @@ func TestApplyThinkingNativeResponsesRespectsModelCapabilities(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexPersistentWireEffort(t *testing.T) {
+	const body = `{"reasoning":{"effort":"disabled","context":"all_turns"},"input":[{"role":"developer","content":"Keep working until the deadline."}]}`
+	for _, updates := range []bool{true, false} {
+		info := &registry.ModelInfo{ID: "persistent-test", Type: "openai", SupportConfigurationUpdate: updates, Thinking: &registry.ThinkingSupport{Levels: []string{"medium", "persistent"}}}
+		got, errApply := thinking.ApplyThinkingWithModelInfo([]byte(body), nil, info.ID, "codex", "codex", "codex", info)
+		if errApply != nil || string(got) != body {
+			t.Fatalf("updates=%t: got %s, error %v", updates, got, errApply)
+		}
+		info.Thinking.Levels = []string{"medium"}
+		if _, errUnsupported := thinking.ApplyThinkingWithModelInfo([]byte(body), nil, info.ID, "codex", "codex", "codex", info); errUnsupported == nil {
+			t.Fatal("accepted disabled on a model without Persistent")
+		}
+	}
+}

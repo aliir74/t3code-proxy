@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/rune-oai/t3code-proxy/internal/registry"
+	"github.com/rune-oai/t3code-proxy/internal/thinking"
+	_ "github.com/rune-oai/t3code-proxy/internal/thinking/provider/codex"
 )
 
 func TestCodexClientModelsResponse_InputModalitiesFromRegistry(t *testing.T) {
@@ -1982,4 +1985,87 @@ func TestCodexClientModelsResponse_DoesNotAdvertiseImageDetailOriginalForClaudeO
 			t.Errorf("%s supports_image_detail_original = %#v, want false", slug, entry["supports_image_detail_original"])
 		}
 	}
+}
+
+func TestPersistentReasoningCatalog(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    string
+	}{
+		{"0.180.0", "medium,persistent"},
+		{"", "medium,persistent"},
+		{"0.143.9", "medium"},
+		{"0.176.0", "medium"},
+		{"0.177.0", "medium,persistent"},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			for _, generated := range []bool{false, true} {
+				entry := map[string]any{
+					"default_reasoning_level": "medium",
+					"supported_reasoning_levels": []any{
+						map[string]any{"effort": "medium"},
+						map[string]any{"effort": "persistent", "description": "From upstream"},
+					},
+				}
+				if generated {
+					applyCodexClientThinkingMetadata(entry, &registry.ThinkingSupport{Levels: []string{"medium", "persistent"}}, tc.version)
+				}
+				sanitizeCodexClientReasoningMetadata(entry, tc.version)
+				if got := strings.Join(registry.CodexClientEntryThinkingLevels(entry), ","); got != tc.want || entry["default_reasoning_level"] != "medium" {
+					t.Fatalf("generated=%t: got %v, want %s with medium default", generated, entry, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestPersistentAccountModelWithInheritedLevels(t *testing.T) {
+	var catalog codexClientModelsPayload
+	if errDecode := json.Unmarshal(registry.GetCodexClientModelsJSON(), &catalog); errDecode != nil {
+		t.Fatal(errDecode)
+	}
+	const id = "gpt-6.3-astra-fixture"
+	var entry map[string]any
+	for _, model := range catalog.Models {
+		if model["slug"] == "gpt-6.2-astra" {
+			entry = model
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatal("missing Astra template")
+	}
+	entry["slug"] = id
+	entry["supported_reasoning_levels"] = []any{map[string]any{"effort": "medium"}, map[string]any{"effort": "persistent", "description": "From upstream"}}
+	entry["default_reasoning_level"] = "medium"
+	data, errMarshal := json.Marshal(codexClientModelsPayload{Models: []map[string]any{entry}})
+	if errMarshal != nil {
+		t.Fatal(errMarshal)
+	}
+	t.Cleanup(registry.ResetCodexAccountModels)
+	if _, errMerge := registry.MergeCodexAccountModels("plus", data); errMerge != nil {
+		t.Fatal(errMerge)
+	}
+	response := BuildResponseForClient([]map[string]any{{"id": id}}, func(string) []string { return []string{"codex"} }, false, "0.180.0")
+	models := response["models"].([]map[string]any)
+	if len(models) != 1 || strings.Join(registry.CodexClientEntryThinkingLevels(models[0]), ",") != "medium,persistent" {
+		t.Fatal("account catalog lost Persistent")
+	}
+	for _, info := range registry.GetCodexModelsForPlan("plus") {
+		if info.ID != id {
+			continue
+		}
+		const body = `{"reasoning":{"effort":"disabled","context":"all_turns"}}`
+		got, errApply := thinking.ApplyThinkingWithModelInfo([]byte(body), nil, id, "openai-response", "codex", "codex", info)
+		if errApply != nil || string(got) != body {
+			t.Fatalf("got %s, error %v", got, errApply)
+		}
+		info.ExplicitThinking = true
+		info.Thinking = &registry.ThinkingSupport{Levels: []string{"medium"}}
+		if _, errOverride := thinking.ApplyThinkingWithModelInfo([]byte(body), nil, id, "codex", "codex", "codex", info); errOverride == nil {
+			t.Fatal("ignored explicit model restriction")
+		}
+		return
+	}
+	t.Fatal("account model not registered")
 }

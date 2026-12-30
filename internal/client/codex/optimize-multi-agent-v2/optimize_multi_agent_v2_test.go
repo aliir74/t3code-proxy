@@ -1236,3 +1236,13 @@ func BenchmarkOptimizeCodexMultiAgentV2Request(b *testing.B) {
 		OptimizeCodexMultiAgentV2Request(ctx, headers, payload, cfg)
 	}
 }
+
+func TestPersistentSpawnAgentEffort(t *testing.T) {
+	efforts, defaultEffort := codexReasoningMetadata(map[string]any{
+		"supported_reasoning_levels": []any{map[string]any{"effort": "medium"}, map[string]any{"effort": "persistent"}},
+		"default_reasoning_level":    "medium",
+	})
+	if len(efforts) != 2 || efforts[1] != "persistent" || defaultEffort != "medium" {
+		t.Fatalf("efforts=%v default=%s", efforts, defaultEffort)
+	}
+}

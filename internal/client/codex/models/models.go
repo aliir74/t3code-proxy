@@ -37,14 +37,15 @@ var (
 )
 
 var codexClientAllowedReasoningLevels = map[string]struct{}{
-	"none":    {},
-	"minimal": {},
-	"low":     {},
-	"medium":  {},
-	"high":    {},
-	"xhigh":   {},
-	"max":     {},
-	"ultra":   {},
+	"none":       {},
+	"minimal":    {},
+	"low":        {},
+	"medium":     {},
+	"high":       {},
+	"xhigh":      {},
+	"max":        {},
+	"ultra":      {},
+	"persistent": {},
 }
 
 var codexClientLegacyAllowedReasoningLevels = map[string]struct{}{
@@ -818,7 +819,7 @@ func applyCodexClientThinkingMetadata(entry map[string]any, thinking *registry.T
 	defaultLevel := ""
 	firstLevel := ""
 	for _, rawLevel := range thinking.Levels {
-		level := normalizeCodexClientReasoningLevel(rawLevel, clientVersion)
+		level := NormalizeReasoningLevel(rawLevel, clientVersion)
 		if level == "" {
 			continue
 		}
@@ -859,7 +860,7 @@ func sanitizeCodexClientReasoningMetadata(entry map[string]any, clientVersion st
 		if !ok {
 			continue
 		}
-		level := normalizeCodexClientReasoningLevel(stringModelValue(levelEntry, "effort"), clientVersion)
+		level := NormalizeReasoningLevel(stringModelValue(levelEntry, "effort"), clientVersion)
 		if level == "" {
 			continue
 		}
@@ -875,7 +876,7 @@ func sanitizeCodexClientReasoningMetadata(entry map[string]any, clientVersion st
 		return
 	}
 
-	defaultLevel := normalizeCodexClientReasoningLevel(stringModelValue(entry, "default_reasoning_level"), clientVersion)
+	defaultLevel := NormalizeReasoningLevel(stringModelValue(entry, "default_reasoning_level"), clientVersion)
 	if _, ok := allowedDefaults[defaultLevel]; !ok {
 		defaultLevel = stringModelValue(levels[0].(map[string]any), "effort")
 	}
@@ -884,8 +885,16 @@ func sanitizeCodexClientReasoningMetadata(entry map[string]any, clientVersion st
 	entry["default_reasoning_level"] = defaultLevel
 }
 
-func normalizeCodexClientReasoningLevel(rawLevel string, clientVersion string) string {
+// NormalizeReasoningLevel filters catalog efforts for Codex clients and agent tools.
+func NormalizeReasoningLevel(rawLevel string, clientVersion string) string {
 	level := strings.ToLower(strings.TrimSpace(rawLevel))
+	// 0.177.0 is the minimum client in the Astra 6.3 catalog. As with extended
+	// levels, keep upstream capabilities when no client version is known.
+	if level == "persistent" {
+		if cmp, ok := compareDottedVersions(clientVersion, "0.177.0"); ok && cmp < 0 {
+			return ""
+		}
+	}
 	if !supportsExtendedReasoningLevels(clientVersion) {
 		if _, ok := codexClientLegacyAllowedReasoningLevels[level]; !ok {
 			return ""
@@ -979,6 +988,8 @@ func codexClientReasoningDescription(level string) string {
 		return "Greater reasoning depth for complex problems"
 	case "xhigh":
 		return "Extra high reasoning depth for complex problems"
+	case "persistent":
+		return "Keep working on long-running tasks"
 	case "max":
 		return "Maximum available reasoning depth for complex problems"
 	default:
