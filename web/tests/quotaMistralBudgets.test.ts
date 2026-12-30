@@ -77,6 +77,8 @@ describe('separate Mistral limits', () => {
     ]);
     expect(poolChartWindows('mistral', history)).toEqual(['monthly']);
     expect(countLogins(history.accounts)).toBe(1);
+    expect(countLogins(rowsAt(history))).toBe(1);
+    expect(countLogins(buildResetLanes(history, { now: NOW }))).toBe(1);
   });
 
   test('each limit has its own reading and is exhausted alone', () => {

@@ -28,15 +28,25 @@ function providerPath(provider: ProviderTraffic) {
 
 export function DashboardPage() {
   const { t } = useTranslation();
-  const { connected, loading, error, counts, traffic, providers, credentials, refresh } =
-    useDashboardOverview();
+  const {
+    connected,
+    loading,
+    error,
+    misaligned,
+    partial,
+    counts,
+    traffic,
+    providers,
+    credentials,
+    refresh,
+  } = useDashboardOverview();
   const theme = useThemeStore((state) => state.resolvedTheme);
   const [failures, setFailures] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const busy = loading || !connected;
   const [panelRef, height] = useRememberedSize<HTMLDivElement>(
     `activity.panel.${layoutBreakpoint()}`,
-    !busy && !error
+    !busy && !error && !misaligned
   );
   const { buckets, total, totalFailure, successRate, windowMinutes } = traffic;
   const { hours, minutes } = splitWindowMinutes(windowMinutes);
@@ -65,13 +75,15 @@ export function DashboardPage() {
       )}
     </div>
   );
-  if (error)
+  if (error || misaligned)
     return (
       <>
         {header}
         <div className={s.errorRow}>
           <div className="error-box" role="alert">
-            {t('dashboard.load_failed', { message: error })}
+            {misaligned
+              ? t('dashboard.misaligned')
+              : t('dashboard.load_failed', { message: error })}
           </div>
           <Button variant="secondary" size="sm" onClick={() => void refresh()}>
             {t('dashboard.retry')}
@@ -111,6 +123,15 @@ export function DashboardPage() {
   return (
     <div className={s.activity}>
       {header}
+      {partial && (
+        <div className={s.errorRow} role="status">
+          <IconAlertTriangle size={16} />
+          {t('dashboard.partial')}
+          <Button variant="secondary" size="sm" onClick={() => void refresh()}>
+            {t('dashboard.retry')}
+          </Button>
+        </div>
+      )}
       <div ref={panelRef} className={s.panel}>
         <div className={s.stats}>
           <div>

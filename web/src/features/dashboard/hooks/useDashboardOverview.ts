@@ -2,11 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDeviceNow } from '@/hooks/useNow';
 import { resolveAccountStatus } from '@/features/authFiles/accountRow';
 import { providerTraffic } from '../utils';
-import { authFilesApi } from '@/services/api';
+import { apiClient, apiKeyUsageApi, authFilesApi } from '@/services/api';
 import { useAuthStore, useConfigStore, useModelsStore } from '@/stores';
 import { useApiKeysForModels } from '@/hooks/useApiKeysForModels';
 import { useLatestRequest } from '@/hooks/useLatestRequest';
-import { useProviderRecentRequests } from '@/components/providers/hooks/useProviderRecentRequests';
+import { useInterval } from '@/hooks/useInterval';
+import {
+  normalizeApiKeyUsageResponse,
+  PROVIDER_RECENT_REQUESTS_STALE_TIME_MS,
+} from '@/components/providers/hooks/useProviderRecentRequests';
 import {
   mergeRecentRequestBucketGroups,
   normalizeRecentRequestUsageEntry,
@@ -102,6 +106,25 @@ export const getProviderKeyCounts = (config: Config) => ({
   openai: config.openaiCompatibility?.length ?? 0,
 });
 
+// Both endpoints label their buckets on the hub. Even one credential list can
+// straddle a ten-minute boundary, so retry the pair before combining by position.
+export async function fetchActivitySnapshot() {
+  const [{ files }, keys] = await Promise.all([
+    authFilesApi.list(),
+    apiKeyUsageApi.getUsage().catch(() => null),
+  ]);
+  const usageByProvider = normalizeApiKeyUsageResponse(keys ?? {});
+  const times = new Set<string>();
+  const check = (buckets?: RecentRequestBucket[]) => {
+    const time = buckets?.[buckets.length - 1]?.time;
+    if (time) times.add(time);
+  };
+  files.forEach((file) => check(file.recent_requests ?? file.recentRequests));
+  usageByProvider.forEach((entries) => entries.forEach((entry) => check(entry.recentRequests)));
+  if (times.size > 1) return null;
+  return { files, usageByProvider, partial: keys === null };
+}
+
 /**
  * Everything the Activity page needs.
  *
@@ -123,32 +146,33 @@ export function useDashboardOverview() {
   const connected = connectionStatus === 'connected';
   const resolveApiKeysForModels = useApiKeysForModels();
 
-  const {
-    usageByProvider,
-    refreshRecentRequests,
-    isLoading: usageLoading,
-  } = useProviderRecentRequests({
-    enabled: connected,
-  });
-
-  const [authFiles, setAuthFiles] = useState<AuthFileItem[] | null>(null);
-  const [authFilesError, setAuthFilesError] = useState('');
-
-  const beginAuthFilesRequest = useLatestRequest();
-  const loadAuthFiles = useCallback(async () => {
+  const revision = apiClient.getConnectionRevision();
+  const [activity, setActivity] = useState<{
+    revision: number;
+    data: Awaited<ReturnType<typeof fetchActivitySnapshot>>;
+    error: string;
+  } | null>(null);
+  const current = activity?.revision === revision ? activity : null;
+  const authFiles = current?.data?.files;
+  const usageByProvider = current?.data?.usageByProvider;
+  const beginActivityRequest = useLatestRequest();
+  const loadActivity = useCallback(async () => {
     if (!connected) return;
-    const isCurrent = beginAuthFilesRequest();
+    const isCurrent = beginActivityRequest();
     try {
-      const response = await authFilesApi.list();
-      if (!isCurrent()) return;
-      setAuthFiles(response.files);
-      setAuthFilesError('');
+      let data = await fetchActivitySnapshot();
+      if (!data && isCurrent()) data = await fetchActivitySnapshot();
+      if (isCurrent()) setActivity({ revision, data, error: '' });
     } catch (err: unknown) {
-      if (!isCurrent()) return;
-      setAuthFiles(null);
-      setAuthFilesError(getErrorMessage(err) || 'error');
+      if (isCurrent())
+        setActivity({ revision, data: null, error: getErrorMessage(err) || 'error' });
     }
-  }, [connected, beginAuthFilesRequest]);
+  }, [connected, beginActivityRequest, revision]);
+
+  useEffect(() => {
+    void loadActivity();
+  }, [loadActivity]);
+  useInterval(loadActivity, connected ? PROVIDER_RECENT_REQUESTS_STALE_TIME_MS : null);
 
   const loadModels = useCallback(async () => {
     if (!connected || !apiBase) return;
@@ -163,19 +187,13 @@ export function useDashboardOverview() {
   useEffect(() => {
     if (!connected) return;
     void fetchConfig().catch(() => undefined);
-    void loadAuthFiles();
     void loadModels();
-  }, [connected, fetchConfig, loadAuthFiles, loadModels]);
+  }, [connected, fetchConfig, loadModels]);
 
   const refresh = useCallback(async () => {
     if (!connected) return;
-    await Promise.allSettled([
-      fetchConfig(true),
-      loadAuthFiles(),
-      loadModels(),
-      refreshRecentRequests(),
-    ]);
-  }, [connected, fetchConfig, loadAuthFiles, loadModels, refreshRecentRequests]);
+    await Promise.allSettled([fetchConfig(true), loadActivity(), loadModels()]);
+  }, [connected, fetchConfig, loadActivity, loadModels]);
 
   const providerKeyCounts = useMemo(() => (config ? getProviderKeyCounts(config) : null), [config]);
 
@@ -197,7 +215,7 @@ export function useDashboardOverview() {
       return created;
     };
 
-    usageByProvider.forEach((entriesByKey, providerId) => {
+    usageByProvider?.forEach((entriesByKey, providerId) => {
       const accumulator = accumulatorFor(providerId);
       entriesByKey.forEach((entry, compositeKey) => {
         const [, fingerprint] = compositeKey.split('|');
@@ -294,12 +312,10 @@ export function useDashboardOverview() {
   return {
     connectionStatus,
     connected,
-    /** True until the first account list has arrived or failed. */
-    loading:
-      connected &&
-      !authFilesError &&
-      (authFiles === null || (usageLoading && !usageByProvider.size && !traffic.total)),
-    error: authFilesError,
+    loading: connected && current === null,
+    error: current?.error,
+    misaligned: current?.data === null && !current.error,
+    partial: current?.data?.partial,
     config,
     counts,
     providerKeyCounts,

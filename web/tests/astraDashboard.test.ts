@@ -1,7 +1,10 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import { apiKeyUsageApi, authFilesApi } from '@/services/api';
+import { fetchActivitySnapshot } from '@/features/dashboard/hooks/useDashboardOverview';
 import { intervalTraffic, providerTraffic } from '@/features/dashboard/utils';
 import {
   accountList,
+  forecastRange,
   overviewStatus,
   providerTimeline,
   timelineSpan,
@@ -13,6 +16,33 @@ import { normalizeQuotaHistory } from '@/services/api/quotaHistory';
 
 const provider = { id: 'codex', credentials: 2, accounts: 2, active: 1 };
 describe('Activity window', () => {
+  test('refreshes both sources together and rejects mixed ten-minute windows', async () => {
+    const bucket = (time: string) => [{ time, success: 1, failed: 0 }];
+    const files = spyOn(authFilesApi, 'list').mockResolvedValue({ files: [] });
+    const keys = spyOn(apiKeyUsageApi, 'getUsage').mockResolvedValue({});
+    try {
+      expect(await fetchActivitySnapshot()).toMatchObject({ files: [], partial: false });
+      files.mockResolvedValue({ files: [{ name: 'a', recentRequests: bucket('11:50-12:00') }] });
+      keys.mockResolvedValue({ codex: { '|example': { recent_requests: bucket('12:00-12:10') } } });
+      expect(await fetchActivitySnapshot()).toBeNull();
+      files.mockResolvedValue({
+        files: [{ name: 'a', disabled: true, recent_requests: bucket('12:00-12:10') }],
+      });
+      const next = await fetchActivitySnapshot();
+      expect(next?.files[0].disabled).toBe(true);
+      expect(next?.usageByProvider.get('codex')?.size).toBe(1);
+      expect(files).toHaveBeenCalledTimes(3);
+      expect(keys).toHaveBeenCalledTimes(3);
+      keys.mockRejectedValue(new Error('unsupported'));
+      const partial = await fetchActivitySnapshot();
+      expect(partial?.partial).toBe(true);
+      expect(partial?.usageByProvider.size).toBe(0);
+      expect(partial?.files).toHaveLength(1);
+    } finally {
+      files.mockRestore();
+      keys.mockRestore();
+    }
+  });
   test('aligns a short series to the right and adds credentials consistently across intervals', () => {
     const traffic = providerTraffic(
       provider,
@@ -106,6 +136,30 @@ describe('Overview', () => {
     expect(line([{ ...row, error: 'failed' }]).gap).toBeNull();
     expect(line([row, { ...row, authIndex: 'b', windows: {} }]).gap).toBeNull();
     expect(line([{ ...row, windows: {} }]).view).toBeNull();
+  });
+  test('the warning survives zooming in past the predicted depletion', () => {
+    const later = normalizeQuotaHistory({
+      enabled: true,
+      now,
+      interval_seconds: 600,
+      accounts: [{ auth_index: 'a', provider: 'claude', weight: 1 }],
+      samples: Array.from({ length: 19 }, (_, i) => ({
+        auth_index: 'a',
+        t: now - ((18 - i) * H) / 6,
+        windows: { seven_day: { used_percent: i, period_hours: 168, resets_at: now + 48 * H } },
+      })),
+    });
+    const rows = buildPoolAccountRows(later, 'claude', [input], now);
+    const [day, week, fortnight] = ([1, 7, 14] as const).map((days) =>
+      providerTimeline('claude', rows, 'seven_day', later, undefined, timelineSpan(now, days))
+    );
+    expect(week.gap?.empty).toBeGreaterThan(now + 12 * H);
+    expect(day.view?.poolEmptyAt).toBeNull();
+    expect(day.gap).toEqual(week.gap);
+    expect(week.gap).toEqual(fortnight.gap);
+    expect(forecastRange(now, now + 10 * H)).toBe(1);
+    expect(forecastRange(now, now + 48 * H)).toBe(7);
+    expect(forecastRange(now, now + 120 * H)).toBe(14);
   });
   test('only a timed restriction counts as cooling', () => {
     expect(overviewStatus(row, row.weekly, now, 600)).toBe('cooling');

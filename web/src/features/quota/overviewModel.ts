@@ -11,6 +11,10 @@ export function timelineSpan(now: number, days: TimelineDays) {
 }
 export type TimelineSpan = ReturnType<typeof timelineSpan>;
 
+export function forecastRange(now: number, reset: number): TimelineDays {
+  return ([1, 7, 14] as const).find((days) => timelineSpan(now, days).end >= reset) ?? 14;
+}
+
 export function providerTimeline(
   provider: string,
   rows: readonly PoolAccountRow[],
@@ -32,7 +36,7 @@ export function providerTimeline(
         futureUsage: 'same',
       })
     : null;
-  const empty = view?.poolEmptyAt;
+  const empty = view?.forecastEmptyAt;
   const reset = summary.nextReset;
   // Do not infer an outage from stale, partial or missing readings.
   const gap =

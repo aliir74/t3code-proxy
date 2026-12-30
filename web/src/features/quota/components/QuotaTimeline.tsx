@@ -14,6 +14,7 @@ import {
 } from '../poolFormat';
 import { windowLabel } from '../poolWindowLabels';
 import { timelineValue, type Timeline, type TimelineSpan } from '../overviewModel';
+import { countLogins } from '@/utils/quota/mistralBudgets';
 import s from './Overview.module.scss';
 
 const pointX = (span: TimelineSpan, time: number) =>
@@ -143,7 +144,7 @@ export function QuotaTimeline({ lines, span, theme, locale, filter, onFilter }: 
               {icon && <img src={icon} width="28" height="28" alt="" />}
               <span>
                 <strong>{name}</strong>
-                <small>{t('quota_pool.accounts_count', { count: rows.length })}</small>
+                <small>{t('quota_pool.accounts_count', { count: countLogins(rows) })}</small>
               </span>
             </button>
             <div className={s.balance} title={period}>

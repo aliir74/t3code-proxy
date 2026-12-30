@@ -46,6 +46,7 @@ export interface PoolAccountInput {
 }
 
 export interface PoolAccountRow extends PoolAccountInput {
+  budgetOf?: string;
   fiveHour: WindowReading | null;
   /**
    * The window soonest-reset-first orders by: `seven_day` for Claude and
@@ -250,6 +251,7 @@ export function buildPoolAccountRows(
           };
     return {
       ...account,
+      ...(recorded?.budgetOf ? { budgetOf: recorded.budgetOf } : {}),
       plan,
       fiveHour,
       weekly,

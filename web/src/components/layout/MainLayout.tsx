@@ -52,8 +52,13 @@ export function MainLayout() {
   const mainRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
   const drawerPath = useRef<string | null>(null);
+  const { drawerOpen, closeDrawer } = sidebar;
   useLayoutEffect(() => {
-    if (sidebar.drawerOpen) {
+    if (drawerOpen) {
+      if (drawerPath.current !== null && drawerPath.current !== pathname) {
+        closeDrawer();
+        return;
+      }
       drawerPath.current = pathname;
     } else if (drawerPath.current !== null) {
       const target =
@@ -61,7 +66,7 @@ export function MainLayout() {
       target?.focus({ preventScroll: true });
       drawerPath.current = null;
     }
-  }, [pathname, sidebar.drawerOpen]);
+  }, [pathname, drawerOpen, closeDrawer]);
   const fill = isFillRoute(pathname);
   const isPluginPage = pathname.startsWith('/plugin-pages');
   const attempt = useReopenFailedPage(pathname);

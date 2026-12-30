@@ -1,6 +1,7 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
+import { countLogins } from '@/utils/quota/mistralBudgets';
 import { layoutBreakpoint, useRememberedSize } from '@/hooks/useRememberedSize';
 import { startOfDay } from '../quotaTimelineModel';
 import { getAuthFileIcon, getTypeLabel } from '@/features/authFiles/constants';
@@ -25,6 +26,7 @@ import { type PlanWeights } from '../poolModel';
 import {
   overviewStatus,
   accountList,
+  forecastRange,
   providerTimeline,
   timelineSpan,
   type TimelineDays,
@@ -97,7 +99,7 @@ export function Overview({
   const selected = providers.includes(provider) ? provider : '';
   const coolingCount = lines.reduce(
     (sum, line) =>
-      sum + line.rows.filter((r) => r.accountStatus === 'cooling' && !r.disabled).length,
+      sum + countLogins(line.rows.filter((r) => r.accountStatus === 'cooling' && !r.disabled)),
     0
   );
   const measured = lines.filter((line) => line.summary.percent !== null);
@@ -225,7 +227,7 @@ export function Overview({
             {lines.length > 0 && (
               <div className={s.views}>
                 <button aria-pressed={!schedule} onClick={() => setSchedule(false)}>
-                  {t('nav.auth_files')} <small>{match.length}</small>
+                  {t('nav.auth_files')} <small>{countLogins(match.map(({ row }) => row))}</small>
                 </button>
                 <button aria-pressed={schedule} onClick={() => setSchedule(true)}>
                   {t('overview.schedule')}
@@ -458,7 +460,7 @@ export function Overview({
               className={s.control}
               onClick={() => {
                 filter(inspected.provider);
-                setDays(1);
+                if (inspected.gap) setDays(forecastRange(now, inspected.gap.reset));
                 setSchedule(false);
                 setDialog(null);
               }}
