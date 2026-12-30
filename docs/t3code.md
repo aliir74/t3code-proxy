@@ -72,7 +72,7 @@ Point the machine's Codex at the hub in `~/.codex/config.toml` as in the setup g
 choose **Use existing CLI** for Codex. That option reads `config.toml`. **Continue with ChatGPT**
 signs in directly and does not go through the hub.
 
-Codex signed in with a hub access key downloads a model list only when its provider names one
+Codex using a hub access key downloads a model list only when its provider names one
 with `model_catalog_url`. Without it Codex offers only its built-in list, so models the hub gains
 later (a new GPT release) never appear. Point `model_catalog_url` at the hub:
 

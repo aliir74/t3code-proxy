@@ -205,7 +205,7 @@ supports_standalone_web_search = true
 experimental_bearer_token = "<your access key>"
 ```
 
-For native image tools with a separate ChatGPT login, see the
+For native image tools, sign in locally with the same ChatGPT account the hub uses. See the
 [Codex model provider settings](t3code.md#codex).
 
 With `supports_websockets = true`, Codex keeps one connection to the hub and sends only what is new

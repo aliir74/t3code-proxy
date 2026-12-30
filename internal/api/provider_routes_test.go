@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"github.com/rune-oai/t3code-proxy/internal/util"
 	"github.com/rune-oai/t3code-proxy/sdk/cliproxy/auth"
 	coreexecutor "github.com/rune-oai/t3code-proxy/sdk/cliproxy/executor"
+	coreusage "github.com/rune-oai/t3code-proxy/sdk/cliproxy/usage"
 )
 
 const scopedSharedModel = "claude-provider-scope-shared"
@@ -24,11 +27,15 @@ type providerScopeExecutor struct {
 	authIDs  []string
 	models   []string
 	fail     bool
+	inspect  func(context.Context, coreexecutor.Request, coreexecutor.Options)
 }
 
 func (e *providerScopeExecutor) Identifier() string { return e.provider }
 
-func (e *providerScopeExecutor) Execute(_ context.Context, a *auth.Auth, req coreexecutor.Request, _ coreexecutor.Options) (coreexecutor.Response, error) {
+func (e *providerScopeExecutor) Execute(ctx context.Context, a *auth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (coreexecutor.Response, error) {
+	if e.inspect != nil {
+		e.inspect(ctx, req, opts)
+	}
 	e.authIDs = append(e.authIDs, a.ID)
 	e.models = append(e.models, req.Model)
 	if e.fail {
@@ -334,10 +341,25 @@ func TestProviderScopedCodexImages(t *testing.T) {
 	reg := registry.GetGlobalRegistry()
 	reg.RegisterClient(a.ID, "codex", []*registry.ModelInfo{{ID: "gpt-image-2", OwnedBy: "codex"}})
 	t.Cleanup(func() { reg.UnregisterClient(a.ID) })
-	for _, action := range []string{"generations", "edits"} {
+	for _, action := range []string{"generations", "edits", "edits-multipart"} {
 		t.Run(action, func(t *testing.T) {
-			path := "/v1/images/" + action
+			path := "/v1/images/" + strings.TrimSuffix(action, "-multipart")
 			body := `{"model":"gpt-image-2","prompt":"lemon","images":[{"image_url":"data:image/png;base64,AA=="}]}`
+			contentType := "application/json"
+			if action == "edits-multipart" {
+				body, contentType = scopedImageUpload(t)
+			}
+			codex.inspect = func(ctx context.Context, req coreexecutor.Request, opts coreexecutor.Options) {
+				if opts.SourceFormat.String() != "openai-image" || opts.Metadata[coreexecutor.RequestPathMetadataKey] != "/provider/:provider"+path {
+					t.Errorf("unexpected image format or path: %s %v", opts.SourceFormat, opts.Metadata[coreexecutor.RequestPathMetadataKey])
+				}
+				if coreusage.APIKeyFromContext(ctx) != "test-key" {
+					t.Error("missing or incorrect client usage identity")
+				}
+				if action == "edits-multipart" && !bytes.Contains(req.Payload, []byte("scoped-image-bytes")) {
+					t.Error("missing image upload")
+				}
+			}
 			before := len(codex.authIDs)
 			for _, test := range []struct {
 				provider, auth string
@@ -348,14 +370,46 @@ func TestProviderScopedCodexImages(t *testing.T) {
 				{"mistral", "Bearer test-key", http.StatusBadRequest},
 				{"codex", "Bearer test-key", http.StatusOK},
 			} {
-				response := scopedRequest(server, http.MethodPost, "/provider/"+test.provider+path, body, map[string]string{"Authorization": test.auth})
+				response := scopedRequest(server, http.MethodPost, "/provider/"+test.provider+path, body, map[string]string{"Authorization": test.auth, "Content-Type": contentType})
 				if response.Code != test.status {
 					t.Fatalf("provider=%s status=%d want=%d body=%s", test.provider, response.Code, test.status, response.Body.String())
 				}
+			}
+			original := server.handlers.CurrentConfig()
+			cfg := *original
+			cfg.DisableImageGeneration = config.DisableImageGenerationAll
+			server.handlers.UpdateClients(&cfg)
+			defer server.handlers.UpdateClients(original)
+			disabled := scopedRequest(server, http.MethodPost, "/provider/codex"+path, body, map[string]string{"Content-Type": contentType})
+			if disabled.Code != http.StatusNotFound {
+				t.Errorf("disabled images: got %d, want 404", disabled.Code)
 			}
 			if len(codex.authIDs) != before+1 || codex.authIDs[before] != a.ID || len(executors["mistral"].authIDs) != 0 {
 				t.Fatalf("unexpected dispatch: codex=%v mistral=%v", codex.authIDs, executors["mistral"].authIDs)
 			}
 		})
 	}
+}
+
+func scopedImageUpload(t *testing.T) (string, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	if errModel := writer.WriteField("model", "gpt-image-2"); errModel != nil {
+		t.Fatal(errModel)
+	}
+	if errPrompt := writer.WriteField("prompt", "lemon"); errPrompt != nil {
+		t.Fatal(errPrompt)
+	}
+	part, errPart := writer.CreateFormFile("image", "lemon.png")
+	if errPart != nil {
+		t.Fatal(errPart)
+	}
+	if _, errWrite := part.Write([]byte("scoped-image-bytes")); errWrite != nil {
+		t.Fatal(errWrite)
+	}
+	if errClose := writer.Close(); errClose != nil {
+		t.Fatal(errClose)
+	}
+	return buf.String(), writer.FormDataContentType()
 }
