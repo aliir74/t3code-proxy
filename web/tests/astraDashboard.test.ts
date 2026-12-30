@@ -1,4 +1,10 @@
 import { describe, expect, spyOn, test } from 'bun:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createInstance } from 'i18next';
+import { I18nextProvider } from 'react-i18next';
+import en from '@/i18n/locales/en.json';
+import { QuotaTimeline } from '@/features/quota/components/QuotaTimeline';
 import { apiKeyUsageApi, authFilesApi } from '@/services/api';
 import { fetchActivitySnapshot } from '@/features/dashboard/hooks/useDashboardOverview';
 import { intervalTraffic, providerTraffic } from '@/features/dashboard/utils';
@@ -99,6 +105,26 @@ const line = (rows = [row]) =>
   providerTimeline('claude', rows, 'seven_day', history, undefined, timelineSpan(now, 7));
 
 describe('Overview', () => {
+  test('shows the reported quota name in the timeline and its tooltip', async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+    const key = 'group_gemini_models_gemini_weekly';
+    const label = 'Gemini Models weekly';
+    const base = line();
+    const timeline = createElement(QuotaTimeline, {
+      lines: [{ ...base, provider: 'antigravity', summary: { ...base.summary, key } }],
+      windows: { antigravity: { labels: { [key]: label } } },
+      span: timelineSpan(now, 7),
+      theme: 'light',
+      locale: 'en',
+      filter: '',
+      onFilter: () => {},
+    });
+    const html = renderToStaticMarkup(createElement(I18nextProvider, { i18n }, timeline));
+    expect(html).toContain('title="' + label + '"');
+    expect(html).toContain('<small>' + label + '</small>');
+  });
+
   test('starts each range at its correct lookback and includes now', () => {
     for (const [days, hours] of [
       [1, 12],

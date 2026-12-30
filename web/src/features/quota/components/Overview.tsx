@@ -190,6 +190,7 @@ export function Overview({
                 <QuotaTimeline
                   key={days}
                   lines={measured}
+                  windows={windows}
                   span={span}
                   locale={locale}
                   theme={theme}

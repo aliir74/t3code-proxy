@@ -64,13 +64,14 @@ const Plot = memo(function Plot({ line, span }: { line: Timeline; span: Timeline
 
 interface Props {
   lines: Timeline[];
+  windows: Record<string, { labels: Record<string, string> }>;
   span: TimelineSpan;
   theme: ResolvedTheme;
   locale: string;
   filter: string;
   onFilter: (provider: string) => void;
 }
-export function QuotaTimeline({ lines, span, theme, locale, filter, onFilter }: Props) {
+export function QuotaTimeline({ lines, windows, span, theme, locale, filter, onFilter }: Props) {
   const { t } = useTranslation();
   const [hover, setHover] = useState<number | null>(null);
   const [pin, setPin] = useState<number | null>(null);
@@ -129,7 +130,7 @@ export function QuotaTimeline({ lines, span, theme, locale, filter, onFilter }: 
           : null;
         const reading =
           value !== null && view?.max ? formatPoolPercent((100 * value) / view.max) : '–';
-        const period = summary.key ? windowLabel(t, summary.key) : '';
+        const period = summary.key ? windowLabel(t, summary.key, windows[provider]?.labels) : '';
         const coverage =
           summary.measured < summary.enabled
             ? t('capacity.coverage', { measured: summary.measured, enabled: summary.enabled })
