@@ -1249,25 +1249,47 @@ func TestPersistentSpawnAgentEffort(t *testing.T) {
 
 func TestPersistentSpawnAgentAliases(t *testing.T) {
 	catalog := []byte(`{"models":[{"slug":"gpt-5.5","supported_reasoning_levels":[{"effort":"medium"}]},{"slug":"gpt-6.3-astra","supported_reasoning_levels":[{"effort":"medium"},{"effort":"persistent"}]}]}`)
-	lookup := func(id string) *registry.ModelInfo {
-		info := &registry.ModelInfo{ID: id, OwnedBy: "openai", Thinking: &registry.ThinkingSupport{Levels: []string{"medium"}}}
-		if id == "alias" || id == "restricted" {
-			info.MetadataModelID = "gpt-6.3-astra"
+	for _, tc := range []struct {
+		id             string
+		metadata       string
+		restricted     bool
+		wantPersistent bool
+	}{
+		{id: "team/gpt-6.3-astra", wantPersistent: true},
+		{id: "alias", metadata: "gpt-6.3-astra", wantPersistent: true},
+		{id: "team/alias", wantPersistent: true},
+		{id: "key-alias", metadata: "gpt-6.3-astra", wantPersistent: true},
+		{id: "restricted", metadata: "gpt-6.3-astra", restricted: true},
+		{id: "gpt-6.3-astra", restricted: true},
+		{id: "other"},
+		{id: "third-party/gpt-6.3-astra"},
+		{id: "devin/gpt-6.3-astra"},
+	} {
+		lookup := func(id string) *registry.ModelInfo {
+			info := &registry.ModelInfo{ID: id, Type: "openai", OwnedBy: "openai", Thinking: &registry.ThinkingSupport{Levels: []string{"medium"}}}
+			if id == tc.id {
+				info.MetadataModelID = tc.metadata
+				info.ExplicitThinking = tc.restricted
+			}
+			switch id {
+			case "alias":
+				info.MetadataModelID = "gpt-6.3-astra"
+			case "key-alias":
+				info.UserDefined = true
+			case "third-party/gpt-6.3-astra":
+				info.OwnedBy = "other"
+			case "devin/gpt-6.3-astra":
+				info.Type = "devin"
+			}
+			return info
 		}
-		info.ExplicitThinking = id == "restricted"
-		if id == "third-party/gpt-6.3-astra" {
-			info.OwnedBy = "other"
+		got := codexSpawnAgentModelsFromSources([]map[string]any{{"id": tc.id}}, catalog, lookup)
+		want := "medium"
+		if tc.wantPersistent {
+			want += ",persistent"
 		}
-		return info
-	}
-	for _, id := range []string{"team/gpt-6.3-astra", "alias", "team/alias", "restricted", "other", "third-party/gpt-6.3-astra"} {
-		got := codexSpawnAgentModelsFromSources([]map[string]any{{"id": id}}, catalog, lookup)
-		want := "medium,persistent"
-		if id == "restricted" || id == "other" || id == "third-party/gpt-6.3-astra" {
-			want = "medium"
-		}
-		if len(got) != 1 || got[0].id != id || strings.Join(got[0].reasoningEfforts, ",") != want {
-			t.Errorf("%s: got %+v, want %s", id, got, want)
+		if len(got) != 1 || got[0].id != tc.id || strings.Join(got[0].reasoningEfforts, ",") != want {
+			t.Errorf("%s: got %+v, want %s", tc.id, got, want)
 		}
 	}
 }

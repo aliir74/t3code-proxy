@@ -561,7 +561,7 @@ func codexSpawnAgentModelsFromTemplates(availableModels []map[string]any, templa
 			applyCodexSpawnAgentThinking(&profile, info.Thinking)
 			// Account aliases can inherit an older sibling's levels. Keep the
 			// alias defaults and add only the missing client-side mode.
-			if !info.ExplicitThinking && !info.UserDefined && info.OwnedBy == "openai" && !slices.Contains(profile.reasoningEfforts, "persistent") {
+			if !info.ExplicitThinking && info.Type == "openai" && info.OwnedBy == "openai" && !slices.Contains(profile.reasoningEfforts, "persistent") {
 				metadataID := registry.CodexMetadataModelID(modelID, info, lookupModel)
 				efforts, _ := codexReasoningMetadata(templates[metadataID])
 				if slices.Contains(efforts, "persistent") {

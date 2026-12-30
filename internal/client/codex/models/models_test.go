@@ -2060,6 +2060,18 @@ func TestPersistentAccountModelWithInheritedLevels(t *testing.T) {
 		if errApply != nil || string(got) != body {
 			t.Fatalf("got %s, error %v", got, errApply)
 		}
+		for _, alias := range []registry.ModelInfo{
+			{ID: "team/" + id},
+			{ID: "alias", MetadataModelID: id},
+			{ID: "alias", MetadataModelID: "team/" + id},
+		} {
+			alias.Thinking = info.Thinking
+			alias.SupportConfigurationUpdate = info.SupportConfigurationUpdate
+			result, errAlias := thinking.ApplyThinkingWithModelInfo([]byte(body), nil, alias.ID, "codex", "codex", "codex", &alias)
+			if errAlias != nil || string(result) != body {
+				t.Errorf("id=%q metadata=%q: got %s, error %v", alias.ID, alias.MetadataModelID, result, errAlias)
+			}
+		}
 		info.ExplicitThinking = true
 		info.Thinking = &registry.ThinkingSupport{Levels: []string{"medium"}}
 		if _, errOverride := thinking.ApplyThinkingWithModelInfo([]byte(body), nil, id, "codex", "codex", "codex", info); errOverride == nil {

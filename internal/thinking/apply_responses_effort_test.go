@@ -147,6 +147,11 @@ func TestCodexPersistentWireEffort(t *testing.T) {
 		if errApply != nil || string(got) != body {
 			t.Fatalf("updates=%t: got %s, error %v", updates, got, errApply)
 		}
+		mixed := bytes.Replace([]byte(body), []byte("disabled"), []byte(" DISABLED "), 1)
+		normalized, errNormalize := thinking.ApplyThinkingWithModelInfo(mixed, nil, info.ID, "codex", "codex", "codex", info)
+		if errNormalize != nil || string(normalized) != body {
+			t.Errorf("updates=%t: got %s, error %v", updates, normalized, errNormalize)
+		}
 		info.Thinking.Levels = []string{"medium"}
 		if _, errUnsupported := thinking.ApplyThinkingWithModelInfo([]byte(body), nil, info.ID, "codex", "codex", "codex", info); errUnsupported == nil {
 			t.Fatal("accepted disabled on a model without Persistent")

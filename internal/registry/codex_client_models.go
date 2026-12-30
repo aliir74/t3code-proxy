@@ -251,11 +251,12 @@ func requiredCodexClientModelInteger(model map[string]any, field string, positiv
 // A caller with a registry snapshot can supply its own base-model lookup.
 func CodexMetadataModelID(id string, info *ModelInfo, lookup func(string) *ModelInfo) string {
 	if info != nil && strings.TrimSpace(info.MetadataModelID) != "" {
-		return strings.TrimSpace(info.MetadataModelID)
+		id = info.MetadataModelID
 	}
 	id = strings.TrimSpace(id)
 	_, base, prefixed := strings.Cut(id, "/")
-	if !prefixed {
+	// A slash may also be part of an actual catalog slug.
+	if !prefixed || len(CodexClientModelThinkingLevels(id)) != 0 {
 		return id
 	}
 	base = strings.TrimSpace(base)
