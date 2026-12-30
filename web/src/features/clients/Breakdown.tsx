@@ -21,7 +21,7 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
 type Detail =
   ClientUsageReport['summary'] | ClientUsageRow | ClientModelUsageRow | ClientRecentEvent;
 
-function Details({ row, close }: { row: Detail; close: () => void }) {
+function Details({ row, open, close }: { row: Detail; open: boolean; close: () => void }) {
   const { t } = useTranslation();
   const title =
     'client_label' in row
@@ -76,7 +76,7 @@ function Details({ row, close }: { row: Detail; close: () => void }) {
     [t('clients.col_total_tokens'), row.total_tokens.toLocaleString()],
   ];
   return (
-    <Modal open onClose={close} title={title} width={400}>
+    <Modal open={open} onClose={close} title={title} width={400}>
       <dl className={s.details}>
         {fields.map(([label, value]) => (
           <div key={label}>
@@ -253,7 +253,12 @@ export function Breakdown({ report, selected, chart, onSelect }: Props) {
           </section>
         </div>
       )}
-      {detail && <Details row={detail} close={() => setDetail(null)} />}
+      {/* Keep the dialog mounted through close so it can restore keyboard focus. */}
+      <Details
+        open={detail !== null}
+        row={detail ?? report.summary}
+        close={() => setDetail(null)}
+      />
     </>
   );
 }

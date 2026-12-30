@@ -75,17 +75,30 @@ describe('client usage', () => {
     expect(buckets.at(-1)?.to).toBe(Date.parse('2027-03-12'));
     expect(buckets.reduce((n, d) => n + d.total, 0)).toBe(chart.total);
   });
+  test('a client with failed requests and no tokens ranks by the selected metric', () => {
+    const broken = { ...client('Broken', 200), total_tokens: 0, failed: 200 };
+    const clients = [...Array.from({ length: 5 }, (_, i) => client(String(i), i + 1)), broken];
+    const failures = clientSeries(clients, 'failed', null);
+    expect(failures.series[0].client).toBe(broken);
+    expect(failures.series[0].value).toBe(failures.total);
+    expect(clientSeries(clients, 'requests', null).series[0].client).toBe(broken);
+    const tokens = clientSeries(clients, 'total_tokens', null);
+    expect(tokens.index.has(broken.key_hash)).toBe(false);
+    expect(new Set(failures.series.map((s) => s.color)).size).toBe(failures.series.length);
+    expect(failures.series[1].color).toBe(tokens.series[0].color);
+    expect(clients[0].label).toBe('0');
+  });
   test('groups extra clients in both charts and keeps the selected one visible', () => {
     const clients = Array.from({ length: 8 }, (_, i) => client(String(i), i + 1));
-    const selected = clients[7];
+    const selected = clients[0];
     const chart = clientSeries(clients, 'requests', selected);
     expect(chart.total).toBe(36);
-    expect(chart.series.map((s) => s.value)).toEqual([1, 2, 3, 4, 8, 18]);
-    expect(chart.series.map((s) => s.start)).toEqual([0, 1, 3, 6, 10, 18]);
+    expect(chart.series.map((s) => s.value)).toEqual([8, 7, 6, 5, 1, 9]);
+    expect(chart.series.map((s) => s.start)).toEqual([0, 8, 15, 21, 26, 27]);
     const daily = clients.map((c) => ({ ...c, day: '2026-12-29', client_label: c.label }));
     expect(
       usageBuckets({ ...report, clients, daily }, chart, 'requests', null).at(-1)?.values
-    ).toEqual([1, 2, 3, 4, 8, 18]);
+    ).toEqual([8, 7, 6, 5, 1, 9]);
   });
   test('handles zero failures, zero totals and small shares without implying perfect success', () => {
     const chart = clientSeries(report.clients, 'failed', null);

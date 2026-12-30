@@ -21,20 +21,24 @@ export function usagePercent(value: number, total: number) {
   return formatPercent(percent);
 }
 
-// Keep the same colour for a client across metrics. Summarize the long tail
-// without losing its volume, and always give a selected client its own series.
+// The API sorts by tokens. Rank by the chosen metric before grouping smaller
+// clients, so even a zero-token failure can lead the chart.
 export function clientSeries(
   clients: ClientUsageRow[],
   metric: Metric,
   selected: ClientUsageRow | null
 ) {
-  const visible = clients.slice(0, colors.length);
+  const visible = [...clients].sort((a, b) => b[metric] - a[metric]).slice(0, colors.length);
   if (selected && !visible.includes(selected)) visible[visible.length - 1] = selected;
+  // Preserve the original palette slots for clients that remain visible.
+  const base = clients.slice(0, colors.length);
+  const free = colors.filter((_, i) => !visible.includes(base[i]));
   let total = 0;
-  const series: Series[] = visible.map((client, i) => {
+  const series: Series[] = visible.map((client) => {
+    const color = colors[base.indexOf(client)] ?? free.shift();
     const start = total;
     total += client[metric];
-    return { client, color: 'var(--series-' + colors[i] + ')', value: client[metric], start };
+    return { client, color: 'var(--series-' + color + ')', value: client[metric], start };
   });
   const index = new Map(visible.map((client, i) => [client.key_hash, i]));
   if (clients.length > visible.length) {
