@@ -4,7 +4,7 @@ import { FOCUSABLE_SELECTOR } from '@/components/ui/scrollLock';
 import { IconButton } from '@/components/ui/Button';
 import { IconPanelLeft, IconX } from '@/components/ui/icons';
 import { BRAND_LOGO_URI, BRAND_NAME } from '@/assets/brandLogo';
-import { getSidebarShortcutLabel } from '@/utils/sidebarShortcut';
+import { getSidebarShortcutLabel, isMac } from '@/utils/sidebarShortcut';
 import { PageFinder } from './PageFinder';
 import { SidebarNav } from './SidebarNav';
 import { SidebarFooter } from './SidebarFooter';
@@ -20,10 +20,6 @@ interface SidebarProps {
   onToggleCollapsed: () => void;
   onCloseDrawer: () => void;
 }
-
-const isMac = () =>
-  typeof navigator !== 'undefined' &&
-  /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform || navigator.userAgent || '');
 
 export function Sidebar({
   groups,

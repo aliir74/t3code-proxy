@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { authFilesApi } from '@/services/api';
+import { useDeviceNow } from '@/hooks/useNow';
+import { resolveAccountStatus } from '@/features/authFiles/accountRow';
+import { providerTraffic } from '../utils';
+import { apiClient, apiKeyUsageApi, authFilesApi } from '@/services/api';
 import { useAuthStore, useConfigStore, useModelsStore } from '@/stores';
 import { useApiKeysForModels } from '@/hooks/useApiKeysForModels';
 import { useLatestRequest } from '@/hooks/useLatestRequest';
-import { useProviderRecentRequests } from '@/components/providers/hooks/useProviderRecentRequests';
+import { useInterval } from '@/hooks/useInterval';
+import {
+  normalizeApiKeyUsageResponse,
+  PROVIDER_RECENT_REQUESTS_STALE_TIME_MS,
+} from '@/components/providers/hooks/useProviderRecentRequests';
 import {
   mergeRecentRequestBucketGroups,
   normalizeRecentRequestUsageEntry,
@@ -76,15 +83,15 @@ const buildTrafficWindow = (bucketGroups: RecentRequestBucket[][]): TrafficWindo
 
 interface ProviderAccumulator {
   credentials: number;
-  success: number;
-  failure: number;
+  active: number;
+  accounts: number;
   bucketGroups: RecentRequestBucket[][];
 }
 
 const createAccumulator = (): ProviderAccumulator => ({
   credentials: 0,
-  success: 0,
-  failure: 0,
+  active: 0,
+  accounts: 0,
   bucketGroups: [],
 });
 
@@ -98,6 +105,25 @@ export const getProviderKeyCounts = (config: Config) => ({
   vertex: config.vertexApiKeys?.length ?? 0,
   openai: config.openaiCompatibility?.length ?? 0,
 });
+
+// Both endpoints label their buckets on the hub. Even one credential list can
+// straddle a ten-minute boundary, so retry the pair before combining by position.
+export async function fetchActivitySnapshot() {
+  const [{ files }, keys] = await Promise.all([
+    authFilesApi.list(),
+    apiKeyUsageApi.getUsage().catch(() => null),
+  ]);
+  const usageByProvider = normalizeApiKeyUsageResponse(keys ?? {});
+  const times = new Set<string>();
+  const check = (buckets?: RecentRequestBucket[]) => {
+    const time = buckets?.[buckets.length - 1]?.time;
+    if (time) times.add(time);
+  };
+  files.forEach((file) => check(file.recent_requests ?? file.recentRequests));
+  usageByProvider.forEach((entries) => entries.forEach((entry) => check(entry.recentRequests)));
+  if (times.size > 1) return null;
+  return { files, usageByProvider, partial: keys === null };
+}
 
 /**
  * Everything the Activity page needs.
@@ -120,28 +146,33 @@ export function useDashboardOverview() {
   const connected = connectionStatus === 'connected';
   const resolveApiKeysForModels = useApiKeysForModels();
 
-  const { usageByProvider, refreshRecentRequests } = useProviderRecentRequests({
-    enabled: connected,
-  });
-
-  const [authFiles, setAuthFiles] = useState<AuthFileItem[] | null>(null);
-  const [authFilesError, setAuthFilesError] = useState('');
-
-  const beginAuthFilesRequest = useLatestRequest();
-  const loadAuthFiles = useCallback(async () => {
+  const revision = apiClient.getConnectionRevision();
+  const [activity, setActivity] = useState<{
+    revision: number;
+    data: Awaited<ReturnType<typeof fetchActivitySnapshot>>;
+    error: string;
+  } | null>(null);
+  const current = activity?.revision === revision ? activity : null;
+  const authFiles = current?.data?.files;
+  const usageByProvider = current?.data?.usageByProvider;
+  const beginActivityRequest = useLatestRequest();
+  const loadActivity = useCallback(async () => {
     if (!connected) return;
-    const isCurrent = beginAuthFilesRequest();
+    const isCurrent = beginActivityRequest();
     try {
-      const response = await authFilesApi.list();
-      if (!isCurrent()) return;
-      setAuthFiles(response.files);
-      setAuthFilesError('');
+      let data = await fetchActivitySnapshot();
+      if (!data && isCurrent()) data = await fetchActivitySnapshot();
+      if (isCurrent()) setActivity({ revision, data, error: '' });
     } catch (err: unknown) {
-      if (!isCurrent()) return;
-      setAuthFiles(null);
-      setAuthFilesError(getErrorMessage(err) || 'error');
+      if (isCurrent())
+        setActivity({ revision, data: null, error: getErrorMessage(err) || 'error' });
     }
-  }, [connected, beginAuthFilesRequest]);
+  }, [connected, beginActivityRequest, revision]);
+
+  useEffect(() => {
+    void loadActivity();
+  }, [loadActivity]);
+  useInterval(loadActivity, connected ? PROVIDER_RECENT_REQUESTS_STALE_TIME_MS : null);
 
   const loadModels = useCallback(async () => {
     if (!connected || !apiBase) return;
@@ -156,22 +187,21 @@ export function useDashboardOverview() {
   useEffect(() => {
     if (!connected) return;
     void fetchConfig().catch(() => undefined);
-    void loadAuthFiles();
     void loadModels();
-  }, [connected, fetchConfig, loadAuthFiles, loadModels]);
+  }, [connected, fetchConfig, loadModels]);
 
   const refresh = useCallback(async () => {
     if (!connected) return;
-    await Promise.allSettled([
-      fetchConfig(true),
-      loadAuthFiles(),
-      loadModels(),
-      refreshRecentRequests(),
-    ]);
-  }, [connected, fetchConfig, loadAuthFiles, loadModels, refreshRecentRequests]);
+    await Promise.allSettled([fetchConfig(true), loadActivity(), loadModels()]);
+  }, [connected, fetchConfig, loadActivity, loadModels]);
 
   const providerKeyCounts = useMemo(() => (config ? getProviderKeyCounts(config) : null), [config]);
 
+  const deviceNow = useDeviceNow();
+  const accounts = useMemo(
+    () => authFiles?.map((file) => ({ file, status: resolveAccountStatus(file, deviceNow).kind })),
+    [authFiles, deviceNow]
+  );
   const { traffic, providers } = useMemo(() => {
     const accumulators = new Map<string, ProviderAccumulator>();
     const allBucketGroups: RecentRequestBucket[][] = [];
@@ -185,14 +215,12 @@ export function useDashboardOverview() {
       return created;
     };
 
-    usageByProvider.forEach((entriesByKey, providerId) => {
+    usageByProvider?.forEach((entriesByKey, providerId) => {
       const accumulator = accumulatorFor(providerId);
       entriesByKey.forEach((entry, compositeKey) => {
         const [, fingerprint] = compositeKey.split('|');
         if (fingerprint) usageKeyFingerprints.add(fingerprint);
         accumulator.credentials += 1;
-        accumulator.success += entry.success;
-        accumulator.failure += entry.failed;
         if (entry.recentRequests.length > 0) {
           accumulator.bucketGroups.push(entry.recentRequests);
           allBucketGroups.push(entry.recentRequests);
@@ -200,7 +228,10 @@ export function useDashboardOverview() {
       });
     });
 
-    (authFiles ?? []).forEach((file) => {
+    accounts?.forEach(({ file, status }) => {
+      const accumulator = accumulatorFor(providerIdOfAuthFile(file));
+      accumulator.accounts += 1;
+      if (status === 'active' || status === 'warning') accumulator.active += 1;
       const accountType = String(file.account_type ?? '')
         .trim()
         .toLowerCase();
@@ -214,51 +245,41 @@ export function useDashboardOverview() {
         return;
       }
 
-      const accumulator = accumulatorFor(providerIdOfAuthFile(file));
       const entry = normalizeRecentRequestUsageEntry(file);
       accumulator.credentials += 1;
-      accumulator.success += entry.success;
-      accumulator.failure += entry.failed;
       if (entry.recentRequests.length > 0) {
         accumulator.bucketGroups.push(entry.recentRequests);
         allBucketGroups.push(entry.recentRequests);
       }
     });
 
+    const traffic = buildTrafficWindow(allBucketGroups);
     const providerRows: ProviderTraffic[] = Array.from(accumulators.entries())
-      .map(([id, accumulator]) => {
-        const total = accumulator.success + accumulator.failure;
-        return {
-          id,
-          credentials: accumulator.credentials,
-          success: accumulator.success,
-          failure: accumulator.failure,
-          total,
-          successRate: total > 0 ? (accumulator.success / total) * 100 : null,
-          buckets: mergeRecentRequestBucketGroups(accumulator.bucketGroups),
-        };
-      })
+      .map(([id, { credentials, accounts, active, bucketGroups }]) =>
+        providerTraffic({ id, credentials, accounts, active }, bucketGroups, traffic.buckets.length)
+      )
+      .filter((row) => row.total > 0)
       .sort(
         (a, b) => b.total - a.total || b.credentials - a.credentials || a.id.localeCompare(b.id)
       );
 
     return {
-      traffic: buildTrafficWindow(allBucketGroups),
+      traffic,
       providers: providerRows,
     };
-  }, [usageByProvider, authFiles]);
+  }, [usageByProvider, accounts]);
 
   const credentials = useMemo<CredentialHealth | null>(() => {
-    if (!authFiles) return null;
+    if (!accounts) return null;
 
     let disabled = 0;
     let unavailable = 0;
     const countsByType = new Map<string, number>();
 
-    authFiles.forEach((file) => {
-      if (file.disabled) {
+    accounts.forEach(({ file, status }) => {
+      if (status === 'disabled') {
         disabled += 1;
-      } else if (file.unavailable) {
+      } else if (status === 'error' || status === 'cooling') {
         unavailable += 1;
       }
       const type = providerIdOfAuthFile(file);
@@ -266,15 +287,15 @@ export function useDashboardOverview() {
     });
 
     return {
-      total: authFiles.length,
-      active: authFiles.length - disabled - unavailable,
+      total: accounts.length,
+      active: accounts.length - disabled - unavailable,
       disabled,
       unavailable,
       byType: Array.from(countsByType.entries())
         .map(([type, count]) => ({ type, count }))
         .sort((a, b) => b.count - a.count || a.type.localeCompare(b.type)),
     };
-  }, [authFiles]);
+  }, [accounts]);
 
   const counts = useMemo<DashboardCounts>(
     () => ({
@@ -291,9 +312,10 @@ export function useDashboardOverview() {
   return {
     connectionStatus,
     connected,
-    /** True until the first account list has arrived or failed. */
-    loading: connected && authFiles === null && !authFilesError,
-    error: authFilesError,
+    loading: connected && current === null,
+    error: current?.error,
+    misaligned: current?.data === null && !current.error,
+    partial: current?.data?.partial,
     config,
     counts,
     providerKeyCounts,

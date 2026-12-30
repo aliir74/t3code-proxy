@@ -19,7 +19,7 @@ const matchesMobile = () =>
  * Sidebar state: `collapsed` (desktop icon rail, persisted) and `drawerOpen`
  * (off-canvas drawer under 768px). Cmd/Ctrl+B toggles whichever applies.
  */
-export function useSidebarState() {
+export function useSidebarState(useDrawer = false) {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(matchesMobile);
@@ -44,9 +44,9 @@ export function useSidebarState() {
   }, []);
 
   const toggle = useCallback(() => {
-    if (matchesMobile()) setDrawerOpen((open) => !open);
+    if (useDrawer || matchesMobile()) setDrawerOpen((open) => !open);
     else setCollapsed((value) => !value);
-  }, []);
+  }, [useDrawer]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -64,8 +64,8 @@ export function useSidebarState() {
 
   return {
     /** The rail only applies on desktop; the drawer always shows labels. */
-    collapsed: collapsed && !isMobile,
-    isMobile,
+    collapsed: collapsed && !isMobile && !useDrawer,
+    isMobile: isMobile || useDrawer,
     drawerOpen,
     toggleCollapsed: () => setCollapsed((value) => !value),
     openDrawer,

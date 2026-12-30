@@ -32,6 +32,7 @@ import { SegmentedControl } from '@/components/ui/Tabs';
 import { Toolbar } from '@/components/ui/Toolbar';
 import type { QuotaHistory } from '@/services/api';
 import type { ResolvedTheme } from '@/types';
+import { countLogins } from '@/utils/quota/mistralBudgets';
 import { getAuthFileIcon, getTypeColor, getTypeLabel } from '@/features/authFiles/constants';
 import {
   countResets,
@@ -327,7 +328,7 @@ export function ResetsView(props: ResetsViewProps) {
                 {getTypeLabel(t, provider)}
               </span>
             }
-            description={t('quota_pool.accounts_count', { count: groups.length })}
+            description={t('quota_pool.accounts_count', { count: countLogins(providerLanes) })}
           >
             <div
               className={styles.calendar}

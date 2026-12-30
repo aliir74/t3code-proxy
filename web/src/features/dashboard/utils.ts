@@ -1,4 +1,9 @@
-import { TRAFFIC_BUCKET_MINUTES } from './types';
+import {
+  mergeRecentRequestBucketGroups,
+  sumRecentRequests,
+  type RecentRequestBucket,
+} from '@/utils/recentRequests';
+import { TRAFFIC_BUCKET_MINUTES, type ProviderTraffic } from './types';
 
 /** Provider display names. Proper nouns, so not in i18n. */
 const PROVIDER_LABELS: Record<string, string> = {
@@ -73,4 +78,44 @@ export function axisMax(peak: number, intervals: number): number {
   if (peak <= 0 || intervals <= 0) return Math.max(1, intervals);
   const step = Math.max(1, Math.ceil(niceCeil(peak / intervals)));
   return step * intervals;
+}
+
+// Match the hub's right-aligned series even when an account was added mid-window.
+// Lifetime totals include requests outside this chart.
+export function providerTraffic(
+  provider: Pick<ProviderTraffic, 'id' | 'credentials' | 'accounts' | 'active'>,
+  groups: RecentRequestBucket[][],
+  count: number
+): ProviderTraffic {
+  const recent = mergeRecentRequestBucketGroups(groups);
+  const buckets = [
+    ...Array.from({ length: count - recent.length }, () => ({ success: 0, failed: 0 })),
+    ...recent,
+  ];
+  const { success, failure } = sumRecentRequests(buckets);
+  const total = success + failure;
+  return {
+    ...provider,
+    buckets,
+    success,
+    failure,
+    total,
+    successRate: total ? (100 * success) / total : null,
+  };
+}
+
+export function intervalTraffic(provider: ProviderTraffic, index: number): ProviderTraffic {
+  const { success, failed: failure } = provider.buckets[index];
+  const total = success + failure;
+  return {
+    ...provider,
+    success,
+    failure,
+    total,
+    successRate: total ? (100 * success) / total : null,
+  };
+}
+
+export function bucketRangeLabel(time: string | undefined, index: number, count: number) {
+  return time || `-${(count - index) * TRAFFIC_BUCKET_MINUTES}m`;
 }

@@ -9,7 +9,7 @@ import {
   type RecentRequestUsageEntry,
 } from '@/utils/recentRequests';
 
-const PROVIDER_RECENT_REQUESTS_STALE_TIME_MS = 240_000;
+export const PROVIDER_RECENT_REQUESTS_STALE_TIME_MS = 240_000;
 
 export type ProviderRecentRequests = Map<string, Map<string, RecentRequestUsageEntry>>;
 
@@ -55,7 +55,9 @@ const normalizeProviderKey = (value: unknown): string =>
     .trim()
     .toLowerCase();
 
-const normalizeApiKeyUsageResponse = (payload: ApiKeyUsageResponse): ProviderRecentRequests => {
+export const normalizeApiKeyUsageResponse = (
+  payload: ApiKeyUsageResponse
+): ProviderRecentRequests => {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return EMPTY_USAGE_BY_PROVIDER;
   }
@@ -134,8 +136,7 @@ export function useProviderRecentRequests(options: UseProviderRecentRequestsOpti
       }
 
       const hasFreshCache =
-        cache.cachedAt > 0 &&
-        Date.now() - cache.cachedAt < PROVIDER_RECENT_REQUESTS_STALE_TIME_MS;
+        cache.cachedAt > 0 && Date.now() - cache.cachedAt < PROVIDER_RECENT_REQUESTS_STALE_TIME_MS;
 
       if (!loadOptions.force && hasFreshCache) {
         setUsageForCurrentScope(cache.cachedUsageByProvider);

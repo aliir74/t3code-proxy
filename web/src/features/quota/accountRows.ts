@@ -5,6 +5,7 @@
  * history the pool chart uses.
  */
 
+import type { AccountStatusKind } from '@/features/authFiles/accountRow';
 import { orderedAccounts } from './accountOrder';
 import type { QuotaBudget, QuotaHistory, QuotaHistorySample } from '@/services/api';
 import { claudePlanIncludesFable } from '@/utils/quota/claudePlans';
@@ -38,12 +39,14 @@ export interface PoolAccountInput {
   label: string;
   plan: string | null;
   disabled: boolean;
+  accountStatus?: AccountStatusKind;
   /** A live read failed for this account (from the quota cache). */
   liveError?: string;
   signIn?: 'soon' | 'required';
 }
 
 export interface PoolAccountRow extends PoolAccountInput {
+  budgetOf?: string;
   fiveHour: WindowReading | null;
   /**
    * The window soonest-reset-first orders by: `seven_day` for Claude and
@@ -248,6 +251,7 @@ export function buildPoolAccountRows(
           };
     return {
       ...account,
+      ...(recorded?.budgetOf ? { budgetOf: recorded.budgetOf } : {}),
       plan,
       fiveHour,
       weekly,

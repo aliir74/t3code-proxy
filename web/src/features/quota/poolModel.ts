@@ -1338,6 +1338,8 @@ export interface PoolView {
   accounts: PoolAccountSeries[];
   /** Within the span only. */
   poolEmptyAt: number | null;
+  /** First depletion across the full simulation, independent of chart zoom. */
+  forecastEmptyAt: number | null;
   nextReset: { at: number; amount: number } | null;
 }
 
@@ -1365,6 +1367,7 @@ export function buildPoolView(history: QuotaHistory, options: PoolViewOptions): 
     jumps: [],
     accounts: [],
     poolEmptyAt: null,
+    forecastEmptyAt: null,
     nextReset: null,
   };
   if (tracks.length === 0) return empty;
@@ -1453,6 +1456,7 @@ export function buildPoolView(history: QuotaHistory, options: PoolViewOptions): 
     jumps,
     accounts,
     poolEmptyAt: sim.poolEmptyAt !== null && sim.poolEmptyAt <= spanEnd ? sim.poolEmptyAt : null,
+    forecastEmptyAt: sim.poolEmptyAt,
     nextReset: firstReset
       ? { at: firstReset.t, amount: firstReset.amount }
       : laterReset

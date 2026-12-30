@@ -23,6 +23,9 @@ export interface TrafficWindow {
 export interface ProviderTraffic {
   id: string;
   credentials: number;
+  /** File accounts with known availability. Config keys have no health signal. */
+  accounts: number;
+  active: number;
   success: number;
   failure: number;
   total: number;

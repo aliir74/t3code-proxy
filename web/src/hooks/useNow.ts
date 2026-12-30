@@ -3,7 +3,7 @@
  */
 
 import { useSyncExternalStore } from 'react';
-import { MINUTE_CLOCK } from '@/utils/time/sharedClock';
+import { createSharedClock, MINUTE_CLOCK } from '@/utils/time/sharedClock';
 
 const noopSubscribe = () => () => {};
 
@@ -30,4 +30,10 @@ export function useNow(enabled = true): number {
     enabled ? MINUTE_CLOCK.getSnapshot : frozenSnapshot,
     frozenSnapshot
   );
+}
+
+// Cooldown remaining_seconds is relative to receipt on the device, independent of hub clock drift.
+const deviceClock = createSharedClock();
+export function useDeviceNow() {
+  return useSyncExternalStore(deviceClock.subscribe, deviceClock.getSnapshot, frozenSnapshot);
 }

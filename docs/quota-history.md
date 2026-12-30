@@ -7,7 +7,16 @@ to skip spent accounts. Changing a forecast never changes how the hub routes req
 
 ## On the Overview page
 
-The three views share the provider filter and a 14-day date range.
+**Overview** puts each provider's main quota window on a shared timeline. Choose **24h**,
+**7d**, or **14d** to change the range. Hover or use the arrow keys to compare balances
+at the same time. Select a provider name to filter **Accounts** and **Reset schedule**.
+The schedule groups each account's next main-window reset by date. A full account on
+the largest plan represents 100 units. The other plans contribute in proportion to their
+weights. The warning about running out before a reset requires fresh readings for every
+enabled account and a usable forecast.
+
+The detailed **Pools**, **Charts**, and **Resets** views below the account list share
+a provider filter and a 14-day date range.
 
 **Charts** stacks providers so you can compare forecasts without opening account details.
 Select a window on each chart. A model-specific window counts only accounts reporting that

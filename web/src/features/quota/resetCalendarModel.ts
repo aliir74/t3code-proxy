@@ -64,6 +64,7 @@ export interface ResetLane {
   id: string;
   provider: PoolProvider;
   authIndex: string;
+  budgetOf?: string;
   accountLabel: string;
   plan: string | null;
   disabled: boolean;
@@ -165,6 +166,7 @@ export function buildResetLanes(history: QuotaHistory, options: ResetLaneOptions
         id: `${account.authIndex}:${key}`,
         provider: account.provider,
         authIndex: account.authIndex,
+        ...(account.budgetOf ? { budgetOf: account.budgetOf } : {}),
         accountLabel: account.label || account.authIndex,
         plan: account.plan,
         disabled: account.disabled,

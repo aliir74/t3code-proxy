@@ -45,6 +45,8 @@ network such as Tailscale.
 - **Route new conversations.** If two eligible accounts reset on Tuesday and Friday, the
   installer's hub configuration prefers Tuesday's account. [Session affinity](docs/routing.md)
   keeps later turns on the same account while it remains eligible and the binding is active.
+- **Compare providers.** On **Overview**, select a provider to see its accounts and next resets.
+  In **Activity**, select a 10-minute bar to see requests and failures by provider for that interval.
 - **Check your pace.** In **Overview → Charts**, switch between remaining quota and hourly
   drain. Compare short and weekly windows. Use **Resets** to see the next refill per account.
   [Forecasts](docs/quota-history.md#how-to-read-a-forecast) use recent readings and up to

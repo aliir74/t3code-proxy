@@ -22,8 +22,8 @@ export type HistoryOnlyProvider = (typeof HISTORY_ONLY_PROVIDERS)[number];
 
 export type QuotaTabId = 'all' | QuotaProviderType | HistoryOnlyProvider;
 
-/** Overview views: detailed pools, stacked charts and the resets calendar. */
-export const QUOTA_VIEWS = ['pools', 'charts', 'resets'] as const;
+/** Overview views: timeline, detailed pools, stacked charts and the resets calendar. */
+export const QUOTA_VIEWS = ['summary', 'pools', 'charts', 'resets'] as const;
 export type QuotaView = (typeof QUOTA_VIEWS)[number];
 
 /** Page size is fixed at 20, which also caps the upstream concurrency of "Refresh all" at 20. */
