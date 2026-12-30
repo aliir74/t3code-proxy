@@ -93,7 +93,9 @@ supports_websockets = true
 supports_standalone_web_search = true
 ```
 
-Set `T3_HUB_KEY` in the environment that starts Codex. Merge the exclusion with any existing
+Set `T3_HUB_KEY` in the environment that starts Codex. On macOS, T3 Code opened from Finder
+does not inherit exports from your terminal. Use a Codex launcher that loads the key from
+a private file and exports it before starting Codex. Merge the exclusion with any existing
 shell exclusions. Keep the key mandatory in both modes. Codex uses it for the hub's catalog,
 Responses, standalone search and image requests.
 

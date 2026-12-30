@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Codex can generate and edit images under `/provider/codex/v1`. Auth plugins receive
+  decoded JSON on scoped routes. The Connect page includes standalone search in the Codex config.
 - OpenAI-compatible requests honor rate limits reported inside successful HTTP
   responses. Truncated streams no longer restart when an interceptor hides the
   first chunk.

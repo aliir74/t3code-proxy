@@ -107,6 +107,7 @@ export function buildCodexConfig({ hub, key }: SnippetInput): string {
     'wire_api = "responses"',
     'requires_openai_auth = false',
     'supports_websockets = true',
+    'supports_standalone_web_search = true',
     `experimental_bearer_token = ${tomlString(keyOr(key))}`,
   ].join('\n');
 }
