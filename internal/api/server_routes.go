@@ -51,6 +51,12 @@ func writeHealth(c *gin.Context, code int, status string) {
 	c.JSON(code, gin.H{"status": status})
 }
 
+// Register both image operations together on every OpenAI v1 base used by Codex.
+func registerImageRoutes(group *gin.RouterGroup, handler *openai.OpenAIAPIHandler) {
+	group.POST("/images/generations", handler.ImagesGenerations)
+	group.POST("/images/edits", handler.ImagesEdits)
+}
+
 // setupRoutes configures the API routes for the server.
 // It defines the endpoints and associates them with their respective handlers.
 func (s *Server) setupRoutes() {
@@ -82,8 +88,7 @@ func (s *Server) setupRoutes() {
 		})
 		v1.POST("/chat/completions", openaiHandlers.ChatCompletions)
 		v1.POST("/completions", openaiHandlers.Completions)
-		v1.POST("/images/generations", openaiHandlers.ImagesGenerations)
-		v1.POST("/images/edits", openaiHandlers.ImagesEdits)
+		registerImageRoutes(v1, openaiHandlers)
 		v1.POST("/videos", openaiHandlers.XAIVideosGenerations)
 		v1.POST("/videos/generations", openaiHandlers.XAIVideosGenerations)
 		v1.POST("/videos/edits", openaiHandlers.XAIVideosEdits)

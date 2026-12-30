@@ -53,8 +53,8 @@ func (s *Server) setupProviderRoutes(openaiHandler *openai.OpenAIAPIHandler, cla
 	})
 	group.POST("/v1/chat/completions", openaiHandler.ChatCompletions)
 	group.POST("/v1/completions", openaiHandler.Completions)
-	// The Responses WebSocket, compaction and search make /provider/codex/v1 a complete Codex
-	// base URL, so Codex can read its model list live from the hub instead of a pinned file.
+	// Codex sends standalone tools to the same base URL as Responses.
+	registerImageRoutes(group.Group("/v1"), openaiHandler)
 	group.GET("/v1/responses", responsesHandler.ResponsesWebsocket)
 	group.POST("/v1/responses", responsesHandler.Responses)
 	group.POST("/v1/responses/compact", responsesHandler.Compact)

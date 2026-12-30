@@ -201,8 +201,12 @@ base_url = "https://<box>.<tailnet>.ts.net:8317/v1"
 wire_api = "responses"
 requires_openai_auth = false
 supports_websockets = true
+supports_standalone_web_search = true
 experimental_bearer_token = "<your access key>"
 ```
+
+For native image tools with a separate ChatGPT login, see the
+[Codex model provider settings](t3code.md#codex).
 
 With `supports_websockets = true`, Codex keeps one connection to the hub and sends only what is new
 in each turn. See [Codex over WebSockets](#codex-over-websockets) for what the account does.

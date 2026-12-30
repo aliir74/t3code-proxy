@@ -322,3 +322,40 @@ func TestProviderScopedGrokModelsListNewestFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderScopedCodexImages(t *testing.T) {
+	server, executors := newProviderScopeServer(t)
+	codex := &providerScopeExecutor{provider: "codex"}
+	server.handlers.AuthManager.RegisterExecutor(codex)
+	a := &auth.Auth{ID: "scope-image-codex", Provider: "codex", Status: auth.StatusActive, Attributes: map[string]string{"plan_type": "pro"}}
+	if _, errRegister := server.handlers.AuthManager.Register(context.Background(), a); errRegister != nil {
+		t.Fatal(errRegister)
+	}
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient(a.ID, "codex", []*registry.ModelInfo{{ID: "gpt-image-2", OwnedBy: "codex"}})
+	t.Cleanup(func() { reg.UnregisterClient(a.ID) })
+	for _, action := range []string{"generations", "edits"} {
+		t.Run(action, func(t *testing.T) {
+			path := "/v1/images/" + action
+			body := `{"model":"gpt-image-2","prompt":"lemon","images":[{"image_url":"data:image/png;base64,AA=="}]}`
+			before := len(codex.authIDs)
+			for _, test := range []struct {
+				provider, auth string
+				status         int
+			}{
+				{"codex", "Bearer invalid", http.StatusUnauthorized},
+				{"unknown-provider", "Bearer test-key", http.StatusNotFound},
+				{"mistral", "Bearer test-key", http.StatusBadRequest},
+				{"codex", "Bearer test-key", http.StatusOK},
+			} {
+				response := scopedRequest(server, http.MethodPost, "/provider/"+test.provider+path, body, map[string]string{"Authorization": test.auth})
+				if response.Code != test.status {
+					t.Fatalf("provider=%s status=%d want=%d body=%s", test.provider, response.Code, test.status, response.Body.String())
+				}
+			}
+			if len(codex.authIDs) != before+1 || codex.authIDs[before] != a.ID || len(executors["mistral"].authIDs) != 0 {
+				t.Fatalf("unexpected dispatch: codex=%v mistral=%v", codex.authIDs, executors["mistral"].authIDs)
+			}
+		})
+	}
+}
