@@ -53,6 +53,16 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 		return &config, nil
 	}
 
+	// Codex sends Persistent as a disabled reasoning baseline plus deadline
+	// instructions. Account-discovered models may inherit older sibling levels.
+	if !fromSuffix && toFormat == "codex" && isResponsesFormat(fromFormat) && config.Mode == ModeLevel && strings.EqualFold(strings.TrimSpace(string(config.Level)), "disabled") {
+		slug := registry.CodexMetadataModelID(modelInfo.ID, modelInfo, nil)
+		if HasLevel(support.Levels, "persistent") || (!modelInfo.ExplicitThinking && HasLevel(registry.CodexClientModelThinkingLevels(slug), "persistent")) {
+			config.Level = "disabled"
+			return &config, nil
+		}
+	}
+
 	// allowClampUnsupported determines whether to clamp unsupported levels instead of returning an error.
 	// This applies when crossing provider families (e.g., openai→gemini, claude→gemini) and the target
 	// model supports discrete levels. Same-family conversions require strict validation.

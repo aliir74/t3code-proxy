@@ -1236,3 +1236,60 @@ func BenchmarkOptimizeCodexMultiAgentV2Request(b *testing.B) {
 		OptimizeCodexMultiAgentV2Request(ctx, headers, payload, cfg)
 	}
 }
+
+func TestPersistentSpawnAgentEffort(t *testing.T) {
+	efforts, defaultEffort := codexReasoningMetadata(map[string]any{
+		"supported_reasoning_levels": []any{map[string]any{"effort": "medium"}, map[string]any{"effort": "persistent"}},
+		"default_reasoning_level":    "medium",
+	})
+	if len(efforts) != 2 || efforts[1] != "persistent" || defaultEffort != "medium" {
+		t.Fatalf("efforts=%v default=%s", efforts, defaultEffort)
+	}
+}
+
+func TestPersistentSpawnAgentAliases(t *testing.T) {
+	catalog := []byte(`{"models":[{"slug":"gpt-5.5","supported_reasoning_levels":[{"effort":"medium"}]},{"slug":"gpt-6.3-astra","supported_reasoning_levels":[{"effort":"medium"},{"effort":"persistent"}]}]}`)
+	for _, tc := range []struct {
+		id             string
+		metadata       string
+		restricted     bool
+		wantPersistent bool
+	}{
+		{id: "team/gpt-6.3-astra", wantPersistent: true},
+		{id: "alias", metadata: "gpt-6.3-astra", wantPersistent: true},
+		{id: "team/alias", wantPersistent: true},
+		{id: "key-alias", metadata: "gpt-6.3-astra", wantPersistent: true},
+		{id: "restricted", metadata: "gpt-6.3-astra", restricted: true},
+		{id: "gpt-6.3-astra", restricted: true},
+		{id: "other"},
+		{id: "third-party/gpt-6.3-astra"},
+		{id: "devin/gpt-6.3-astra"},
+	} {
+		lookup := func(id string) *registry.ModelInfo {
+			info := &registry.ModelInfo{ID: id, Type: "openai", OwnedBy: "openai", Thinking: &registry.ThinkingSupport{Levels: []string{"medium"}}}
+			if id == tc.id {
+				info.MetadataModelID = tc.metadata
+				info.ExplicitThinking = tc.restricted
+			}
+			switch id {
+			case "alias":
+				info.MetadataModelID = "gpt-6.3-astra"
+			case "key-alias":
+				info.UserDefined = true
+			case "third-party/gpt-6.3-astra":
+				info.OwnedBy = "other"
+			case "devin/gpt-6.3-astra":
+				info.Type = "devin"
+			}
+			return info
+		}
+		got := codexSpawnAgentModelsFromSources([]map[string]any{{"id": tc.id}}, catalog, lookup)
+		want := "medium"
+		if tc.wantPersistent {
+			want += ",persistent"
+		}
+		if len(got) != 1 || got[0].id != tc.id || strings.Join(got[0].reasoningEfforts, ",") != want {
+			t.Errorf("%s: got %+v, want %s", tc.id, got, want)
+		}
+	}
+}

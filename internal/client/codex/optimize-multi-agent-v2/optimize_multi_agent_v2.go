@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	codexmodels "github.com/rune-oai/t3code-proxy/internal/client/codex/models"
 	"github.com/rune-oai/t3code-proxy/internal/config"
 	"github.com/rune-oai/t3code-proxy/internal/home"
 	"github.com/rune-oai/t3code-proxy/internal/registry"
@@ -528,8 +530,17 @@ func codexSpawnAgentModelsFromTemplates(availableModels []map[string]any, templa
 		}
 		seen[modelID] = struct{}{}
 
+		var info *registry.ModelInfo
+		if lookupModel != nil {
+			info = lookupModel(modelID)
+		}
 		if template, ok := templates[modelID]; ok {
-			templateModels = append(templateModels, codexSpawnAgentModelFromMetadata(modelID, template))
+			profile := codexSpawnAgentModelFromMetadata(modelID, template)
+			if info != nil && info.ExplicitThinking {
+				profile.reasoningEfforts, profile.defaultReasoningEffort = nil, ""
+				applyCodexSpawnAgentThinking(&profile, info.Thinking)
+			}
+			templateModels = append(templateModels, profile)
 			continue
 		}
 
@@ -540,12 +551,22 @@ func codexSpawnAgentModelsFromTemplates(availableModels []map[string]any, templa
 		if profile.displayName == "" {
 			profile.displayName = modelID
 		}
-		if lookupModel != nil {
-			if info := lookupModel(modelID); info != nil {
-				if strings.TrimSpace(info.Description) != "" {
-					profile.description = strings.TrimSpace(info.Description)
+		if info != nil && strings.TrimSpace(info.Description) != "" {
+			profile.description = strings.TrimSpace(info.Description)
+		}
+		if info != nil {
+			if info.ExplicitThinking {
+				profile.reasoningEfforts, profile.defaultReasoningEffort = nil, ""
+			}
+			applyCodexSpawnAgentThinking(&profile, info.Thinking)
+			// Account aliases can inherit an older sibling's levels. Keep the
+			// alias defaults and add only the missing client-side mode.
+			if !info.ExplicitThinking && info.Type == "openai" && info.OwnedBy == "openai" && !slices.Contains(profile.reasoningEfforts, "persistent") {
+				metadataID := registry.CodexMetadataModelID(modelID, info, lookupModel)
+				efforts, _ := codexReasoningMetadata(templates[metadataID])
+				if slices.Contains(efforts, "persistent") {
+					profile.reasoningEfforts = append(profile.reasoningEfforts, "persistent")
 				}
-				applyCodexSpawnAgentThinking(&profile, info.Thinking)
 			}
 		}
 		if profile.description == "" {
@@ -640,13 +661,11 @@ func codexReasoningMetadata(metadata map[string]any) ([]string, string) {
 }
 
 func normalizeCodexReasoningEffort(effort string) string {
-	effort = strings.ToLower(strings.TrimSpace(effort))
-	switch effort {
-	case "none", "low", "medium", "high", "xhigh", "max", "ultra":
-		return effort
-	default:
+	level := codexmodels.NormalizeReasoningLevel(effort, "")
+	if level == "minimal" {
 		return ""
 	}
+	return level
 }
 
 func codexServiceTierIDs(metadata map[string]any) []string {
