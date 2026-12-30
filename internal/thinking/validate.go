@@ -56,10 +56,7 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 	// Codex sends Persistent as a disabled reasoning baseline plus deadline
 	// instructions. Account-discovered models may inherit older sibling levels.
 	if !fromSuffix && toFormat == "codex" && isResponsesFormat(fromFormat) && config.Mode == ModeLevel && config.Level == "disabled" {
-		slug := modelInfo.MetadataModelID
-		if slug == "" {
-			slug = modelInfo.ID
-		}
+		slug := registry.CodexMetadataModelID(modelInfo.ID, modelInfo, nil)
 		if HasLevel(support.Levels, "persistent") || (!modelInfo.ExplicitThinking && HasLevel(registry.CodexClientModelThinkingLevels(slug), "persistent")) {
 			return &config, nil
 		}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -529,8 +530,17 @@ func codexSpawnAgentModelsFromTemplates(availableModels []map[string]any, templa
 		}
 		seen[modelID] = struct{}{}
 
+		var info *registry.ModelInfo
+		if lookupModel != nil {
+			info = lookupModel(modelID)
+		}
 		if template, ok := templates[modelID]; ok {
-			templateModels = append(templateModels, codexSpawnAgentModelFromMetadata(modelID, template))
+			profile := codexSpawnAgentModelFromMetadata(modelID, template)
+			if info != nil && info.ExplicitThinking {
+				profile.reasoningEfforts, profile.defaultReasoningEffort = nil, ""
+				applyCodexSpawnAgentThinking(&profile, info.Thinking)
+			}
+			templateModels = append(templateModels, profile)
 			continue
 		}
 
@@ -541,12 +551,22 @@ func codexSpawnAgentModelsFromTemplates(availableModels []map[string]any, templa
 		if profile.displayName == "" {
 			profile.displayName = modelID
 		}
-		if lookupModel != nil {
-			if info := lookupModel(modelID); info != nil {
-				if strings.TrimSpace(info.Description) != "" {
-					profile.description = strings.TrimSpace(info.Description)
+		if info != nil && strings.TrimSpace(info.Description) != "" {
+			profile.description = strings.TrimSpace(info.Description)
+		}
+		if info != nil {
+			if info.ExplicitThinking {
+				profile.reasoningEfforts, profile.defaultReasoningEffort = nil, ""
+			}
+			applyCodexSpawnAgentThinking(&profile, info.Thinking)
+			// Account aliases can inherit an older sibling's levels. Keep the
+			// alias defaults and add only the missing client-side mode.
+			if !info.ExplicitThinking && !info.UserDefined && info.OwnedBy == "openai" && !slices.Contains(profile.reasoningEfforts, "persistent") {
+				metadataID := registry.CodexMetadataModelID(modelID, info, lookupModel)
+				efforts, _ := codexReasoningMetadata(templates[metadataID])
+				if slices.Contains(efforts, "persistent") {
+					profile.reasoningEfforts = append(profile.reasoningEfforts, "persistent")
 				}
-				applyCodexSpawnAgentThinking(&profile, info.Thinking)
 			}
 		}
 		if profile.description == "" {

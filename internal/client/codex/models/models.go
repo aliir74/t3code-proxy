@@ -265,20 +265,7 @@ func loadCodexClientModelTemplatesSnapshot(raw []byte, revision uint64) (map[str
 }
 
 func codexClientMetadataModelID(id string) string {
-	id = strings.TrimSpace(id)
-	if info := registry.LookupModelInfo(id); info != nil {
-		if metadataID := strings.TrimSpace(info.MetadataModelID); metadataID != "" {
-			return metadataID
-		}
-	}
-	if idx := strings.Index(id, "/"); idx != -1 {
-		base := strings.TrimSpace(id[idx+1:])
-		if info := registry.LookupModelInfo(base); info != nil && strings.TrimSpace(info.MetadataModelID) != "" {
-			return strings.TrimSpace(info.MetadataModelID)
-		}
-		return base
-	}
-	return id
+	return registry.CodexMetadataModelID(id, registry.LookupModelInfo(id), nil)
 }
 
 func applyCodexClientDisplayName(entry map[string]any, model map[string]any) {
