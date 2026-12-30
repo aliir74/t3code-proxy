@@ -17,7 +17,7 @@ interface Props {
   onOpenDrawer: () => void;
 }
 
-const paths = ['/quota', '/dashboard', '/routing', '/logs', '/config'];
+const paths = ['/quota', '/dashboard', '/clients', '/routing', '/logs', '/config'];
 
 export function DashboardHeader({ groups, menuRef, drawerOpen, onOpenDrawer }: Props) {
   const { t } = useTranslation();
